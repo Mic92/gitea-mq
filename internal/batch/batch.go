@@ -35,6 +35,25 @@ func BranchName(id int64) string {
 	return fmt.Sprintf("%s%d", BranchPrefix, id)
 }
 
+const RunRefPrefix = "refs/gitea-mq/runs/"
+
+// RunRef keeps a build's commit reachable after its batch branch is deleted.
+func RunRef(batchID int64, sha string) string {
+	return fmt.Sprintf("%s%d/%s", RunRefPrefix, batchID, sha)
+}
+
+func runRefBatchPrefix(batchID int64) string {
+	return fmt.Sprintf("%s%d/", RunRefPrefix, batchID)
+}
+
+func batchIDFromRunRef(ref string) (int64, bool) {
+	var id int64
+	if _, err := fmt.Sscanf(ref, RunRefPrefix+"%d/", &id); err != nil {
+		return 0, false
+	}
+	return id, true
+}
+
 // Engine drives the batch lifecycle for one repository. The pg.Batch row is
 // the source of truth; the mutex serialises every public entry point so the
 // webhook handler and poller cannot mutate the same batch concurrently.
@@ -259,6 +278,7 @@ func (e *Engine) Build(ctx context.Context, b *pg.Batch) error {
 	}
 
 	b.BranchSha = pgtype.Text{String: tip, Valid: true}
+	e.pinRunRef(ctx, b, tip)
 	b.State = pg.BatchStateTesting
 	b.TestingStartedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 	first := b.Builds == 0
@@ -655,6 +675,8 @@ func (e *Engine) ReconcileLive(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A crash can leave run refs behind.
+	e.dropStaleRunRefs(ctx, bs)
 	for i := range bs {
 		b := &bs[i]
 		unlock := e.lock(b.TargetBranch)
@@ -674,6 +696,49 @@ func (e *Engine) ReconcileLive(ctx context.Context) error {
 		unlock()
 	}
 	return nil
+}
+
+func (e *Engine) pinRunRef(ctx context.Context, b *pg.Batch, sha string) {
+	keeper, ok := e.Forge.(forge.RefKeeper)
+	if !ok {
+		return
+	}
+	logutil.WarnIfErr(keeper.SetRef(ctx, e.Owner, e.Repo, RunRef(b.ID, sha), sha),
+		"keep run ref failed", "batch", b.ID, "sha", sha)
+}
+
+func (e *Engine) dropRunRefs(ctx context.Context, keeper forge.RefKeeper, batchID int64) {
+	refs, err := keeper.ListRefs(ctx, e.Owner, e.Repo, runRefBatchPrefix(batchID))
+	if err != nil {
+		logutil.WarnIfErr(err, "list run refs failed", "batch", batchID)
+		return
+	}
+	for ref := range refs {
+		logutil.WarnIfErr(keeper.DeleteRef(ctx, e.Owner, e.Repo, ref), "delete run ref failed", "ref", ref)
+	}
+}
+
+func (e *Engine) dropStaleRunRefs(ctx context.Context, live []pg.Batch) {
+	keeper, ok := e.Forge.(forge.RefKeeper)
+	if !ok {
+		return
+	}
+	refs, err := keeper.ListRefs(ctx, e.Owner, e.Repo, RunRefPrefix)
+	if err != nil {
+		logutil.WarnIfErr(err, "list run refs failed", "repo", e.Repo)
+		return
+	}
+	liveIDs := make(map[int64]bool, len(live))
+	for i := range live {
+		liveIDs[live[i].ID] = true
+	}
+	for ref := range refs {
+		id, ok := batchIDFromRunRef(ref)
+		if !ok || liveIDs[id] {
+			continue
+		}
+		logutil.WarnIfErr(keeper.DeleteRef(ctx, e.Owner, e.Repo, ref), "delete stale run ref failed", "ref", ref)
+	}
 }
 
 // headIfUpToDate returns the lone head as tip when it already contains base;
@@ -757,6 +822,9 @@ func (e *Engine) finish(ctx context.Context, b *pg.Batch, build bool) error {
 		return e.Build(ctx, b)
 	}
 	logutil.WarnIfErr(e.Forge.DeleteBranch(ctx, e.Owner, e.Repo, b.BranchName.String), "delete batch branch failed", "branch", b.BranchName.String)
+	if keeper, ok := e.Forge.(forge.RefKeeper); ok {
+		e.dropRunRefs(ctx, keeper, b.ID)
+	}
 	slog.Info("batch done", "batch", b.ID, "landed", len(b.LandedIds),
 		"ejected", len(b.EjectedIds), "builds", b.Builds, "flaky", b.Flaky)
 	if e.Advance != nil {
