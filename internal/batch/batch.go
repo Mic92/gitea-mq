@@ -579,16 +579,7 @@ func (e *Engine) HandleFail(ctx context.Context, b *pg.Batch, failedCheck, targe
 	}
 
 	if e.BisectMaxSteps > 0 && int(b.Builds) >= e.BisectMaxSteps {
-		// Cap is on builds, not splits: drain pending too so next() finishes
-		// instead of popping another slice and rebuilding past the cap.
-		for _, s := range loadPending(b.Pending) {
-			b.CurrentIds = append(b.CurrentIds, s...)
-		}
-		b.Pending = nil
-		e.ejectCurrent(ctx, b, metrics.ReasonError, pg.CheckStateError,
-			"Bisection limit reached",
-			fmt.Sprintf("⚠️ Removed from merge queue: batch bisection reached the configured limit of %d builds.", e.BisectMaxSteps))
-		return e.next(ctx, b)
+		return e.capBisection(ctx, b)
 	}
 
 	mid := len(b.CurrentIds) / 2
@@ -602,6 +593,26 @@ func (e *Engine) HandleFail(ctx context.Context, b *pg.Batch, failedCheck, targe
 	logutil.WarnIfErr(e.Queue.ClearMergeBranch(ctx, right), "clear merge branch failed", "batch", b.ID)
 	slog.Info("batch bisecting", "batch", b.ID, "build", b.Builds,
 		"failed_check", failedCheck, "left", len(left), "right", len(right))
+	return e.rebuild(ctx, b)
+}
+
+// capBisection stops halving at the build cap and retests the remaining
+// members one at a time. Nobody is proven guilty yet: pending members were
+// never in a failing build and the current slice only fails as a group.
+func (e *Engine) capBisection(ctx context.Context, b *pg.Batch) error {
+	rest := slices.Clone(b.CurrentIds[1:])
+	// popNext pops from the end, so each slice goes in back to front.
+	var singles pendingStack
+	for _, s := range append(loadPending(b.Pending), rest) {
+		for _, id := range slices.Backward(s) {
+			singles = append(singles, []int64{id})
+		}
+	}
+	b.CurrentIds = b.CurrentIds[:1]
+	b.Pending = singles.bytes()
+	// Late events for this build's SHA must not reach members that left it.
+	logutil.WarnIfErr(e.Queue.ClearMergeBranch(ctx, rest), "clear merge branch failed", "batch", b.ID)
+	slog.Info("batch bisection cap reached, retesting one by one", "batch", b.ID, "build", b.Builds, "left", len(singles)+1)
 	return e.rebuild(ctx, b)
 }
 

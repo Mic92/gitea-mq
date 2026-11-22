@@ -457,21 +457,45 @@ func TestOnMemberRemoved(t *testing.T) {
 	}
 }
 
+// At the cap only a PR that fails on its own is ejected; the rest still land.
 func TestBisectMaxSteps(t *testing.T) {
-	e, _, _, ctx := setup(t, 10, 20, 30, 40)
-	e.BisectMaxSteps = 2
+	prs := []int64{10, 20, 30, 40, 50, 60, 70, 80}
+	e, f, svc, ctx := setup(t, prs...)
+	e.BisectMaxSteps = 3
+	for _, n := range prs {
+		f.merged[n] = true
+	}
+	culprit, _ := svc.GetEntry(ctx, e.RepoID, 30)
 
 	b, _ := e.FormAndBuild(ctx, "main")
-	if err := e.HandleFail(ctx, b, "ci", ""); err != nil { // build 1 → split, build 2
-		t.Fatal(err)
+	for range 3 { // builds of 8, 4 and 2 PRs; the third hits the cap
+		if err := e.HandleFail(ctx, b, "ci", ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := e.HandleFail(ctx, b, "ci", ""); err != nil { // build 2 fail → cap
-		t.Fatal(err)
+
+	var tested []int64
+	for b.State != pg.BatchStateDone {
+		if len(b.CurrentIds) != 1 {
+			t.Fatalf("after the cap %d members are tested together", len(b.CurrentIds))
+		}
+		id := b.CurrentIds[0]
+		tested = append(tested, id)
+		var err error
+		if id == culprit.ID {
+			err = e.HandleFail(ctx, b, "ci", "")
+		} else {
+			err = e.HandlePass(ctx, b)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Cap must drain pending too: exactly 2 builds, all 4 ejected, done.
-	if b.State != pg.BatchStateDone || len(b.EjectedIds) != 4 || b.Builds != 2 {
-		t.Fatalf("cap leaked builds or members: builds=%d ejected=%d state=%s",
-			b.Builds, len(b.EjectedIds), b.State)
+	if len(tested) != len(prs) || !slices.IsSorted(tested) {
+		t.Fatalf("tested %v, want all %d members in queue order", tested, len(prs))
+	}
+	if len(b.LandedIds) != len(prs)-1 || !slices.Equal(b.EjectedIds, []int64{culprit.ID}) {
+		t.Fatalf("landed=%v ejected=%v, want only the culprit ejected", b.LandedIds, b.EjectedIds)
 	}
 }
 

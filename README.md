@@ -128,6 +128,8 @@ Trade-offs and prerequisites:
 - A semantic conflict between two PRs that bisection puts in different halves
   can land both (each half passes alone). This matches bors-ng; keep
   `BATCH_MAX` modest if it bothers you.
+- At `GITEA_MQ_BISECT_MAX_STEPS` bisection stops and the remaining PRs are
+  retested one at a time, which costs at most one more build per PR.
 - If the forge does not detect a PR as merged within ~10s of the fast-forward,
   gitea-mq closes it with a "Merged as `<sha>`" comment. A stack is never
   closed this way.
