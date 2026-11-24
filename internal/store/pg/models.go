@@ -187,6 +187,8 @@ type QueueEntry struct {
 	ErrorMessage     pgtype.Text        `json:"error_message"`
 	ActiveBatchID    pgtype.Int8        `json:"active_batch_id"`
 	Priority         bool               `json:"priority"`
+	PrAuthor         string             `json:"pr_author"`
+	PrTitle          string             `json:"pr_title"`
 }
 
 type Repo struct {

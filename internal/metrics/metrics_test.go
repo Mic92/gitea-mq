@@ -46,11 +46,11 @@ func TestScrapeReportsQueueStatePerBranch(t *testing.T) {
 	svc, ctx, repoID := testutil.TestQueueService(t)
 
 	for _, pr := range []int64{1, 2, 3} {
-		if _, err := svc.Enqueue(ctx, repoID, pr, "sha", "main", false); err != nil {
+		if _, err := svc.Enqueue(ctx, repoID, pr, "sha", "main", false, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := svc.Enqueue(ctx, repoID, 4, "sha", "release", false); err != nil {
+	if _, err := svc.Enqueue(ctx, repoID, 4, "sha", "release", false, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.UpdateState(ctx, repoID, 1, pg.EntryStateTesting); err != nil {

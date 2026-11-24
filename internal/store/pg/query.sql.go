@@ -137,10 +137,10 @@ func (q *Queries) DequeuePR(ctx context.Context, arg DequeuePRParams) error {
 }
 
 const enqueuePR = `-- name: EnqueuePR :one
-INSERT INTO queue_entries (repo_id, pr_number, pr_head_sha, target_branch, priority)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO queue_entries (repo_id, pr_number, pr_head_sha, target_branch, priority, pr_author, pr_title)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (repo_id, pr_number) DO NOTHING
-RETURNING id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority
+RETURNING id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority, pr_author, pr_title
 `
 
 type EnqueuePRParams struct {
@@ -149,6 +149,8 @@ type EnqueuePRParams struct {
 	PrHeadSha    string `json:"pr_head_sha"`
 	TargetBranch string `json:"target_branch"`
 	Priority     bool   `json:"priority"`
+	PrAuthor     string `json:"pr_author"`
+	PrTitle      string `json:"pr_title"`
 }
 
 func (q *Queries) EnqueuePR(ctx context.Context, arg EnqueuePRParams) (QueueEntry, error) {
@@ -158,6 +160,8 @@ func (q *Queries) EnqueuePR(ctx context.Context, arg EnqueuePRParams) (QueueEntr
 		arg.PrHeadSha,
 		arg.TargetBranch,
 		arg.Priority,
+		arg.PrAuthor,
+		arg.PrTitle,
 	)
 	var i QueueEntry
 	err := row.Scan(
@@ -175,6 +179,8 @@ func (q *Queries) EnqueuePR(ctx context.Context, arg EnqueuePRParams) (QueueEntr
 		&i.ErrorMessage,
 		&i.ActiveBatchID,
 		&i.Priority,
+		&i.PrAuthor,
+		&i.PrTitle,
 	)
 	return i, err
 }
@@ -240,7 +246,7 @@ func (q *Queries) GetCheckStatuses(ctx context.Context, queueEntryID int64) ([]C
 }
 
 const getEntriesByIDs = `-- name: GetEntriesByIDs :many
-SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority FROM queue_entries
+SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority, pr_author, pr_title FROM queue_entries
 WHERE id = ANY($1::bigint[])
 `
 
@@ -268,6 +274,8 @@ func (q *Queries) GetEntriesByIDs(ctx context.Context, ids []int64) ([]QueueEntr
 			&i.ErrorMessage,
 			&i.ActiveBatchID,
 			&i.Priority,
+			&i.PrAuthor,
+			&i.PrTitle,
 		); err != nil {
 			return nil, err
 		}
@@ -280,7 +288,7 @@ func (q *Queries) GetEntriesByIDs(ctx context.Context, ids []int64) ([]QueueEntr
 }
 
 const getHeadOfQueue = `-- name: GetHeadOfQueue :one
-SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority FROM queue_entries
+SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority, pr_author, pr_title FROM queue_entries
 WHERE repo_id = $1 AND target_branch = $2
 ORDER BY state = 'queued', priority DESC, enqueued_at, id
 LIMIT 1
@@ -309,6 +317,8 @@ func (q *Queries) GetHeadOfQueue(ctx context.Context, arg GetHeadOfQueueParams) 
 		&i.ErrorMessage,
 		&i.ActiveBatchID,
 		&i.Priority,
+		&i.PrAuthor,
+		&i.PrTitle,
 	)
 	return i, err
 }
@@ -374,7 +384,7 @@ func (q *Queries) GetOrCreateRepo(ctx context.Context, arg GetOrCreateRepoParams
 }
 
 const getQueueEntry = `-- name: GetQueueEntry :one
-SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority FROM queue_entries
+SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority, pr_author, pr_title FROM queue_entries
 WHERE repo_id = $1 AND pr_number = $2
 `
 
@@ -401,13 +411,15 @@ func (q *Queries) GetQueueEntry(ctx context.Context, arg GetQueueEntryParams) (Q
 		&i.ErrorMessage,
 		&i.ActiveBatchID,
 		&i.Priority,
+		&i.PrAuthor,
+		&i.PrTitle,
 	)
 	return i, err
 }
 
 const listActiveEntriesByRepo = `-- name: ListActiveEntriesByRepo :many
 
-SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority FROM queue_entries
+SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority, pr_author, pr_title FROM queue_entries
 WHERE repo_id = $1
 ORDER BY target_branch, state = 'queued', priority DESC, enqueued_at, id
 `
@@ -438,6 +450,8 @@ func (q *Queries) ListActiveEntriesByRepo(ctx context.Context, repoID int64) ([]
 			&i.ErrorMessage,
 			&i.ActiveBatchID,
 			&i.Priority,
+			&i.PrAuthor,
+			&i.PrTitle,
 		); err != nil {
 			return nil, err
 		}
@@ -710,7 +724,7 @@ func (q *Queries) SetEntryPriority(ctx context.Context, arg SetEntryPriorityPara
 }
 
 const takeQueuedHead = `-- name: TakeQueuedHead :many
-SELECT q.id, q.repo_id, q.pr_number, q.pr_head_sha, q.target_branch, q.state, q.enqueued_at, q.testing_started_at, q.completed_at, q.merge_branch_name, q.merge_branch_sha, q.error_message, q.active_batch_id, q.priority FROM queue_entries q
+SELECT q.id, q.repo_id, q.pr_number, q.pr_head_sha, q.target_branch, q.state, q.enqueued_at, q.testing_started_at, q.completed_at, q.merge_branch_name, q.merge_branch_sha, q.error_message, q.active_batch_id, q.priority, q.pr_author, q.pr_title FROM queue_entries q
 WHERE q.repo_id = $1 AND q.target_branch = $2 AND q.state = 'queued'
   -- Priority batches exclude normal PRs so one cannot delay the other via bisection.
   AND (q.priority OR NOT EXISTS (
@@ -751,6 +765,8 @@ func (q *Queries) TakeQueuedHead(ctx context.Context, arg TakeQueuedHeadParams) 
 			&i.ErrorMessage,
 			&i.ActiveBatchID,
 			&i.Priority,
+			&i.PrAuthor,
+			&i.PrTitle,
 		); err != nil {
 			return nil, err
 		}
