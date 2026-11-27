@@ -55,6 +55,7 @@ type MockClient struct {
 	SetRefFn                    func(ctx context.Context, owner, repo, ref, sha string) error
 	DeleteRefFn                 func(ctx context.Context, owner, repo, ref string) error
 	ListRefsFn                  func(ctx context.Context, owner, repo, prefix string) (map[string]string, error)
+	ListPRReviewsFn             func(ctx context.Context, owner, repo string, index int64) ([]Review, error)
 }
 
 // Ensure MockClient implements Client at compile time.
@@ -426,4 +427,14 @@ func (m *MockClient) GetCollaboratorPermission(ctx context.Context, owner, repo,
 	}
 
 	return "", nil
+}
+
+func (m *MockClient) ListPRReviews(ctx context.Context, owner, repo string, index int64) ([]Review, error) {
+	m.record("ListPRReviews", owner, repo, index)
+
+	if m.ListPRReviewsFn != nil {
+		return m.ListPRReviewsFn(ctx, owner, repo, index)
+	}
+
+	return nil, nil
 }

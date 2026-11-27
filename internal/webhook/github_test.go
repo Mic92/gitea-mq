@@ -39,24 +39,27 @@ func TestGithubHandler_PRTriggersPoll(t *testing.T) {
 	h := ghHandler(webhook.MapRepoLookup{"github:org/app": rm}, nil)
 
 	for _, tc := range []struct {
-		action string
-		want   int
+		event, action string
+		want          int
 	}{
-		{"auto_merge_enabled", 1},
-		{"auto_merge_disabled", 1},
-		{"closed", 1},
-		{"synchronize", 1},
-		{"labeled", 1},
-		{"unlabeled", 1},
-		{"assigned", 0}, // irrelevant action must not poke the poller
+		{"pull_request", "auto_merge_enabled", 1},
+		{"pull_request", "auto_merge_disabled", 1},
+		{"pull_request", "closed", 1},
+		{"pull_request", "synchronize", 1},
+		{"pull_request", "labeled", 1},
+		{"pull_request", "unlabeled", 1},
+		{"pull_request", "assigned", 0}, // irrelevant action must not poke the poller
+		// Approvals and dismissals change whether a PR may be queued.
+		{"pull_request_review", "submitted", 1},
+		{"pull_request_review", "dismissed", 1},
 	} {
 		polled = 0
 		body := `{"action":"` + tc.action + `","pull_request":{"number":1},"repository":{"name":"app","owner":{"login":"org"}}}`
-		if w := ghPost(t, h, "pull_request", body, true); w.Code != http.StatusOK {
-			t.Errorf("%s: code=%d", tc.action, w.Code)
+		if w := ghPost(t, h, tc.event, body, true); w.Code != http.StatusOK {
+			t.Errorf("%s %s: code=%d", tc.event, tc.action, w.Code)
 		}
 		if polled != tc.want {
-			t.Errorf("%s: polled=%d want %d", tc.action, polled, tc.want)
+			t.Errorf("%s %s: polled=%d want %d", tc.event, tc.action, polled, tc.want)
 		}
 	}
 }

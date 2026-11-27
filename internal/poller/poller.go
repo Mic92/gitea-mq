@@ -364,15 +364,13 @@ func enqueuePR(ctx context.Context, deps *Deps, result *PollResult, pr *forge.PR
 		return
 	}
 
-	// Batches fast-forward the target, which skips the forge's dependency
-	// check. Merge intent stays, so the PR is picked up once they close.
-	blockers, err := forge.OpenDependencies(ctx, deps.Forge, deps.Owner, deps.Repo, pr.Number)
+	hold, err := deps.Forge.MergeHold(ctx, deps.Owner, deps.Repo, pr.Number, targetBranch)
 	if err != nil {
-		result.Errors = append(result.Errors, fmt.Errorf("check dependencies of PR #%d: %w", pr.Number, err))
+		result.Errors = append(result.Errors, fmt.Errorf("check merge hold of PR #%d: %w", pr.Number, err))
 		return
 	}
-	if len(blockers) > 0 {
-		markBlocked(ctx, deps, pr.Number, pr.HeadSHA, blockers)
+	if hold != "" {
+		markWaiting(ctx, deps, pr.Number, pr.HeadSHA, hold)
 		return
 	}
 
@@ -765,7 +763,7 @@ func handleSuccessTimeout(ctx context.Context, deps *Deps, result *PollResult, e
 		reason:            metrics.ReasonSuccessTimeout,
 		statusDescription: "Merge did not complete in time",
 		errorMessage:      "merge did not complete in time",
-		comment:           "⚠️ Removed from merge queue: PR was marked as ready to merge but the forge did not merge it in time. This may indicate a branch protection issue.",
+		comment:           "⚠️ Removed from merge queue: PR was marked as ready to merge but the forge did not merge it in time. This may indicate a branch protection issue, such as missing approvals.",
 		logMsg:            "removed PR due to success-but-not-merged timeout",
 	})
 }
@@ -985,11 +983,6 @@ func Run(ctx context.Context, deps *Deps, interval, idleInterval time.Duration) 
 	}
 }
 
-// markBlocked posts the blocked status once per head SHA and description.
-func markBlocked(ctx context.Context, deps *Deps, number int64, sha string, blockers []forge.Dependency) {
-	markWaiting(ctx, deps, number, sha, forge.BlockedStatus(blockers, deps.Owner, deps.Repo))
-}
-
 // markMissingRequired makes a silent wait visible: when a required check was
 // never reported on the PR head (a workflow added to branch protection after
 // the branch was cut never runs there), it posts a waiting status naming the
@@ -1036,30 +1029,31 @@ func markWaiting(ctx context.Context, deps *Deps, number int64, sha, desc string
 	deps.blockedStatus[sha] = desc
 }
 
-// holdIfBlocked dequeues an entry whose PR gained an open dependency, keeping
-// its merge intent so enqueuePR re-adds it once the dependency closes.
+// holdIfBlocked dequeues an entry whose PR gained a merge hold (open
+// dependency, lost approval, requested changes), keeping its merge intent so
+// enqueuePR re-adds it once the hold clears.
 func holdIfBlocked(ctx context.Context, deps *Deps, result *PollResult, entry *pg.QueueEntry) bool {
-	blockers, err := forge.OpenDependencies(ctx, deps.Forge, deps.Owner, deps.Repo, entry.PrNumber)
+	hold, err := deps.Forge.MergeHold(ctx, deps.Owner, deps.Repo, entry.PrNumber, entry.TargetBranch)
 	if err != nil {
-		result.Errors = append(result.Errors, fmt.Errorf("check dependencies of PR #%d: %w", entry.PrNumber, err))
+		result.Errors = append(result.Errors, fmt.Errorf("check merge hold of PR #%d: %w", entry.PrNumber, err))
 		return false
 	}
-	if len(blockers) == 0 {
+	if hold == "" {
 		return false
 	}
 
 	if err := removePR(ctx, deps, result, entry, removeOpts{
 		reason:   metrics.ReasonBlocked,
-		comment:  forge.BlockedComment(blockers, deps.Owner, deps.Repo),
+		comment:  forge.HoldComment(hold),
 		advance:  true,
-		logMsg:   "removed PR blocked by an open dependency",
-		logAttrs: []any{"dependencies", forge.DependencyRefs(blockers, deps.Owner, deps.Repo)},
+		logMsg:   "removed PR the forge would not merge yet",
+		logAttrs: []any{"hold", hold},
 	}); err != nil {
-		result.Errors = append(result.Errors, fmt.Errorf("dequeue blocked PR #%d: %w", entry.PrNumber, err))
+		result.Errors = append(result.Errors, fmt.Errorf("dequeue held PR #%d: %w", entry.PrNumber, err))
 	}
-	// removePR overwrote the earlier blocked status.
+	// removePR overwrote the earlier waiting status.
 	delete(deps.blockedStatus, entry.PrHeadSha)
-	markBlocked(ctx, deps, entry.PrNumber, entry.PrHeadSha, blockers)
+	markWaiting(ctx, deps, entry.PrNumber, entry.PrHeadSha, hold)
 
 	if entry.ActiveBatchID.Valid && deps.Batch != nil {
 		if err := deps.Batch.OnMemberRemoved(ctx, entry.TargetBranch, entry.ActiveBatchID.Int64, entry.ID); err != nil {

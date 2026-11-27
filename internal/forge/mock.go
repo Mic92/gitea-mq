@@ -42,7 +42,7 @@ type MockForge struct {
 	MergeIntoFn         func(ctx context.Context, owner, name, branch, headSHA string) (string, bool, error)
 	FastForwardFn       func(ctx context.Context, owner, name, branch, sha string) error
 	ClosePRFn           func(ctx context.Context, owner, name string, number int64) error
-	OpenDependenciesFn  func(ctx context.Context, owner, name string, number int64) ([]Dependency, error)
+	MergeHoldFn         func(ctx context.Context, owner, name string, number int64, base string) (string, error)
 	ApplyLabelsFn       func(ctx context.Context, owner, name string, number int64, add, remove []string) error
 	DeleteLabelFn       func(ctx context.Context, owner, name, label string) error
 	ListLabelsFn        func(ctx context.Context, owner, name string) ([]string, error)
@@ -53,11 +53,10 @@ type MockForge struct {
 }
 
 var (
-	_ Forge              = (*MockForge)(nil)
-	_ StackResolver      = (*MockForge)(nil)
-	_ DependencyResolver = (*MockForge)(nil)
-	_ Labeler            = (*MockForge)(nil)
-	_ RefKeeper          = (*MockForge)(nil)
+	_ Forge         = (*MockForge)(nil)
+	_ StackResolver = (*MockForge)(nil)
+	_ Labeler       = (*MockForge)(nil)
+	_ RefKeeper     = (*MockForge)(nil)
 )
 
 func (m *MockForge) SetRef(ctx context.Context, owner, name, ref, sha string) error {
@@ -303,12 +302,12 @@ func (m *MockForge) ClosePR(ctx context.Context, owner, name string, number int6
 	return nil
 }
 
-func (m *MockForge) OpenDependencies(ctx context.Context, owner, name string, number int64) ([]Dependency, error) {
-	m.record("OpenDependencies", owner, name, number)
-	if m.OpenDependenciesFn != nil {
-		return m.OpenDependenciesFn(ctx, owner, name, number)
+func (m *MockForge) MergeHold(ctx context.Context, owner, name string, number int64, base string) (string, error) {
+	m.record("MergeHold", owner, name, number, base)
+	if m.MergeHoldFn != nil {
+		return m.MergeHoldFn(ctx, owner, name, number, base)
 	}
-	return nil, nil
+	return "", nil
 }
 
 func (m *MockForge) MergeLabelAdder(ctx context.Context, owner, name string, number int64, label string) (string, bool, error) {

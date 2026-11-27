@@ -81,7 +81,7 @@ func TestPollOnce_QueuedPRGainsDependency_HeldNotCancelled(t *testing.T) {
 		t.Fatalf("auto-merge cancelled %d time(s); it must stay scheduled", n)
 	}
 	comments := mock.CallsTo("CreateComment")
-	if len(comments) != 1 || !strings.Contains(comments[0].Args[3].(string), "depends on #7") {
+	if len(comments) != 1 || !strings.Contains(comments[0].Args[3].(string), "open dependency #7") {
 		t.Fatalf("want one comment naming #7, got %v", comments)
 	}
 }

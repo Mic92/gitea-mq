@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Mic92/gitea-mq/internal/forge"
 	"github.com/Mic92/gitea-mq/internal/store/pg"
 )
 
@@ -18,11 +17,11 @@ func TestHandlePass_HoldsMemberWithNewDependency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.OpenDependenciesFn = func(_ context.Context, _, _ string, n int64) ([]forge.Dependency, error) {
+	f.MergeHoldFn = func(_ context.Context, _, _ string, n int64, _ string) (string, error) {
 		if n == 20 {
-			return []forge.Dependency{{Number: 7}}, nil
+			return "Blocked by open dependency #7", nil
 		}
-		return nil, nil
+		return "", nil
 	}
 
 	if err := e.HandlePass(ctx, b); err != nil {
@@ -53,8 +52,8 @@ func TestHandlePass_DependencyLookupErrorLandsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.OpenDependenciesFn = func(context.Context, string, string, int64) ([]forge.Dependency, error) {
-		return nil, errors.New("forge down")
+	f.MergeHoldFn = func(context.Context, string, string, int64, string) (string, error) {
+		return "", errors.New("forge down")
 	}
 
 	if err := e.HandlePass(ctx, b); err == nil {
