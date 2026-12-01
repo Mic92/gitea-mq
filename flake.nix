@@ -3,15 +3,12 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    treefmt-nix.url = "github:numtide/treefmt-nix";
-    treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
     {
       self,
       nixpkgs,
-      treefmt-nix,
     }:
     let
       inherit (nixpkgs) lib;
@@ -25,10 +22,25 @@
 
       treefmtFor =
         system:
-        treefmt-nix.lib.evalModule (pkgsFor system) {
-          projectRootFile = "flake.nix";
-          programs.nixfmt.enable = true;
-          programs.gofumpt.enable = true;
+        let
+          pkgs = pkgsFor system;
+        in
+        pkgs.treefmt.withConfig {
+          runtimeInputs = [
+            pkgs.gofumpt
+            pkgs.nixfmt
+          ];
+          settings.formatter = {
+            gofumpt = {
+              command = "gofumpt";
+              options = [ "-w" ];
+              includes = [ "*.go" ];
+            };
+            nixfmt = {
+              command = "nixfmt";
+              includes = [ "*.nix" ];
+            };
+          };
         };
     in
     {
@@ -61,7 +73,7 @@
         }
       );
 
-      formatter = eachSystem (system: (treefmtFor system).config.build.wrapper);
+      formatter = eachSystem treefmtFor;
 
       checks = eachSystem (
         system:
@@ -71,7 +83,7 @@
           devShells = lib.mapAttrs' (n: lib.nameValuePair "devShell-${n}") self.devShells.${system};
         in
         {
-          formatting = (treefmtFor system).config.build.check self;
+          formatting = (treefmtFor system).check self;
           golangci-lint = pkgs.callPackage ./nix/golangci-lint.nix {
             inherit (self.packages.${system}) gitea-mq;
           };
