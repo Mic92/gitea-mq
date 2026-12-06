@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/Mic92/gitea-mq/internal/batch"
@@ -332,6 +333,9 @@ func enqueuePR(ctx context.Context, deps *Deps, result *PollResult, pr *forge.PR
 		return
 	}
 	if res != monitor.CheckSuccess {
+		if res == monitor.CheckWaiting {
+			markMissingRequired(ctx, deps, pr, targetBranch)
+		}
 		return
 	}
 
@@ -517,7 +521,9 @@ func stackMembersGreen(ctx context.Context, deps *Deps, result *PollResult, pr *
 		case monitor.CheckFailure:
 			markWaiting(ctx, deps, pr.Number, pr.HeadSHA, fmt.Sprintf("Stack member #%d CI failed", m.Number))
 		default:
-			markWaiting(ctx, deps, pr.Number, pr.HeadSHA, fmt.Sprintf("Waiting for stack member #%d CI", m.Number))
+			if !markMissingRequired(ctx, deps, member, target) {
+				markWaiting(ctx, deps, pr.Number, pr.HeadSHA, fmt.Sprintf("Waiting for stack member #%d CI", m.Number))
+			}
 		}
 		return false
 	}
@@ -959,6 +965,34 @@ func Run(ctx context.Context, deps *Deps, interval, idleInterval time.Duration) 
 // markBlocked posts the blocked status once per head SHA and description.
 func markBlocked(ctx context.Context, deps *Deps, number int64, sha string, blockers []forge.Dependency) {
 	markWaiting(ctx, deps, number, sha, forge.BlockedStatus(blockers, deps.Owner, deps.Repo))
+}
+
+// markMissingRequired makes a silent wait visible: when a required check was
+// never reported on the PR head (a workflow added to branch protection after
+// the branch was cut never runs there), it posts a waiting status naming the
+// check. Reports whether it found a missing check.
+func markMissingRequired(ctx context.Context, deps *Deps, pr *forge.PR, targetBranch string) bool {
+	required, err := monitor.ResolveRequiredChecks(ctx, deps.Forge, deps.Owner, deps.Repo, targetBranch, deps.FallbackChecks)
+	if err != nil || len(required) == 0 {
+		return false
+	}
+	checks, err := deps.Forge.GetCheckStates(ctx, deps.Owner, deps.Repo, pr.HeadSHA)
+	if err != nil {
+		return false
+	}
+	var statuses []pg.CheckStatus
+	for name, c := range checks {
+		if !forge.IsOwnContext(name) {
+			statuses = append(statuses, pg.CheckStatus{Context: name, State: c.State})
+		}
+	}
+	missing := monitor.MissingRequired(statuses, required)
+	if len(missing) == 0 {
+		return false
+	}
+	markWaiting(ctx, deps, pr.Number, pr.HeadSHA,
+		fmt.Sprintf("Waiting for required check %s (not reported on head)", strings.Join(missing, ", ")))
+	return true
 }
 
 // markWaiting posts a pending status once per head SHA and description.
