@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Mic92/gitea-mq/internal/forge"
 	"github.com/Mic92/gitea-mq/internal/gitea"
@@ -282,5 +283,47 @@ func TestForge_Capabilities(t *testing.T) {
 				t.Fatalf("IsForgejo calls = %d, want 1", calls)
 			}
 		})
+	}
+}
+
+func TestForge_ListOpenPRs_CachesTimelineByUpdatedAt(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	updated := t0
+	scheduled := false
+	mock := &gitea.MockClient{
+		ListOpenPRsFn: func(_ context.Context, _, _ string) ([]gitea.PR, error) {
+			return []gitea.PR{{Index: 1, State: "open", UpdatedAt: updated, Head: &gitea.PRRef{Sha: "s"}, Base: &gitea.PRRef{Ref: "main"}}}, nil
+		},
+		GetPRTimelineFn: func(_ context.Context, _, _ string, _ int64) ([]gitea.TimelineComment, error) {
+			if scheduled {
+				return []gitea.TimelineComment{{Type: "pull_scheduled_merge"}}, nil
+			}
+			return nil, nil
+		},
+	}
+	f := newForge(mock)
+	list := func() bool {
+		prs, err := f.ListOpenPRs(context.Background(), "org", "app")
+		if err != nil || len(prs) != 1 {
+			t.Fatalf("ListOpenPRs: %v %+v", err, prs)
+		}
+		return prs[0].AutoMergeEnabled
+	}
+	if list() {
+		t.Fatal("auto-merge unexpectedly enabled")
+	}
+	for range 5 {
+		list()
+	}
+	if n := len(mock.CallsTo("GetPRTimeline")); n != 1 {
+		t.Fatalf("unchanged PR fetched timeline %d times, want 1", n)
+	}
+	// A timeline event bumps updated_at: refetch and pick up the change.
+	scheduled, updated = true, t0.Add(time.Minute)
+	if !list() {
+		t.Fatal("auto-merge not detected after updated_at changed")
+	}
+	if n := len(mock.CallsTo("GetPRTimeline")); n != 2 {
+		t.Fatalf("timeline fetched %d times, want 2", n)
 	}
 }
