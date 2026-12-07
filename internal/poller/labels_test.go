@@ -232,3 +232,73 @@ func TestStateLabelBatchMembersAndLabelCleanup(t *testing.T) {
 		t.Fatalf("DeleteLabel calls = %v, want one for %s", del, want)
 	}
 }
+
+func TestStateLabelBatchLabelDeletedAfterEveryMemberMerged(t *testing.T) {
+	deps, mock, svc, ctx, repoID := setupStateLabelTest(t)
+	deps.Batch = &batch.Engine{
+		Forge: mock, Queue: svc, Owner: "org", Repo: "app", RepoID: repoID, BatchMax: 5,
+		SkipIfUpToDate: true, MergedPollInterval: 1, MergedPollAttempts: 1,
+	}
+	mock.CreateMergeBranchFn = func(context.Context, string, string, string, string, string) (string, bool, error) {
+		return "tip", false, nil
+	}
+	mock.MergeIntoFn = func(context.Context, string, string, string, string) (string, bool, error) {
+		return "tip", false, nil
+	}
+	mock.ListOpenPRsFn = openPRs(
+		forge.PR{Number: 1, State: "open", HeadSHA: "h1", BaseBranch: "main", Labels: []string{"merge-queue"}},
+		forge.PR{Number: 2, State: "open", HeadSHA: "h2", BaseBranch: "main", Labels: []string{"merge-queue"}},
+	)
+	if _, err := poller.PollOnce(ctx, deps); err != nil {
+		t.Fatal(err)
+	}
+	live, err := svc.GetLiveBatch(ctx, repoID, "main")
+	if err != nil || live == nil {
+		t.Fatalf("live batch = %v, err = %v", live, err)
+	}
+	want := fmt.Sprintf("mq/batch-%d", live.ID)
+	if del := mock.CallsTo("DeleteLabel"); len(del) != 0 {
+		t.Fatalf("DeleteLabel calls = %v while the batch is live", del)
+	}
+
+	// The batch landed: both PRs are merged, so no open PR carries its label.
+	if err := svc.CancelLiveBatches(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	mock.ListOpenPRsFn = openPRs()
+	mock.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		return &forge.PR{Number: n, State: "closed", Merged: true, HeadSHA: fmt.Sprintf("h%d", n), BaseBranch: "main"}, nil
+	}
+	if _, err := poller.PollOnce(ctx, deps); err != nil {
+		t.Fatal(err)
+	}
+	del := mock.CallsTo("DeleteLabel")
+	if len(del) != 1 || del[0].Args[2] != want {
+		t.Fatalf("DeleteLabel calls = %v, want one for %s", del, want)
+	}
+}
+
+func TestStateLabelDeletesBatchLabelsLeftFromBeforeStart(t *testing.T) {
+	deps, mock, _, ctx, _ := setupStateLabelTest(t)
+	mock.ListOpenPRsFn = openPRs()
+	mock.ListLabelsFn = func(context.Context, string, string) ([]string, error) {
+		return []string{"bug", "mq/queued", "mq/batch-3", "mq/batch-4"}, nil
+	}
+
+	for range 2 {
+		if _, err := poller.PollOnce(ctx, deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(mock.CallsTo("ListLabels")); n != 1 {
+		t.Fatalf("ListLabels calls = %d, want 1", n)
+	}
+	var deleted []string
+	for _, c := range mock.CallsTo("DeleteLabel") {
+		deleted = append(deleted, c.Args[2].(string))
+	}
+	slices.Sort(deleted)
+	if !slices.Equal(deleted, []string{"mq/batch-3", "mq/batch-4"}) {
+		t.Fatalf("deleted = %v, want mq/batch-3 and mq/batch-4", deleted)
+	}
+}

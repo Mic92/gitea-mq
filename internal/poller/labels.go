@@ -74,8 +74,10 @@ func syncStateLabels(ctx context.Context, deps *Deps, result *PollResult, openPR
 	if deps.stateLabels == nil {
 		deps.stateLabels = map[int64]string{}
 	}
+	if deps.batchLabels == nil {
+		deps.batchLabels = map[string]bool{}
+	}
 	batchPrefix := deps.LabelPrefix + labelBatch
-	seenBatch := map[string]bool{}
 	wantBatch := map[string]bool{}
 	open := make(map[int64]bool, len(openPRs))
 
@@ -89,6 +91,7 @@ func syncStateLabels(ctx context.Context, deps *Deps, result *PollResult, openPR
 		}
 		if strings.HasPrefix(want, batchPrefix) {
 			wantBatch[want] = true
+			deps.batchLabels[want] = true
 		}
 
 		var have []string
@@ -96,7 +99,7 @@ func syncStateLabels(ctx context.Context, deps *Deps, result *PollResult, openPR
 			if hasPrefixFold(l, deps.LabelPrefix) {
 				have = append(have, l)
 				if hasPrefixFold(l, batchPrefix) {
-					seenBatch[l] = true
+					deps.batchLabels[l] = true
 				}
 			}
 		}
@@ -148,8 +151,25 @@ func syncStateLabels(ctx context.Context, deps *Deps, result *PollResult, openPR
 		delete(deps.stateLabels, n)
 	}
 
+	if !deps.batchLabelsListed {
+		names, err := labeler.ListLabels(ctx, deps.Owner, deps.Repo)
+		if err != nil {
+			if handleLabelErr(deps, err) {
+				return
+			}
+			result.Errors = append(result.Errors, fmt.Errorf("list labels: %w", err))
+		} else {
+			for _, l := range names {
+				if hasPrefixFold(l, batchPrefix) {
+					deps.batchLabels[l] = true
+				}
+			}
+			deps.batchLabelsListed = true
+		}
+	}
+
 	// One delete detaches a batch label from every PR.
-	for l := range seenBatch {
+	for l := range deps.batchLabels {
 		if wantBatch[l] {
 			continue
 		}
@@ -158,7 +178,9 @@ func syncStateLabels(ctx context.Context, deps *Deps, result *PollResult, openPR
 				return
 			}
 			result.Errors = append(result.Errors, fmt.Errorf("delete label %s: %w", l, err))
+			continue
 		}
+		delete(deps.batchLabels, l)
 	}
 }
 

@@ -105,3 +105,18 @@ func TestDeleteLabelDetachesFromPRsAndIgnoresMissing(t *testing.T) {
 		t.Fatalf("labels = %v", got)
 	}
 }
+
+func TestListLabelsReturnsRepoLabels(t *testing.T) {
+	_, l := newLabeler(t)
+	if err := l.ApplyLabels(t.Context(), "org", "app", 7, []string{"mq/batch-3"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := l.ListLabels(t.Context(), "org", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"mq/batch-3"}) {
+		t.Fatalf("labels = %v", got)
+	}
+}
