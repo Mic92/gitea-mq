@@ -72,6 +72,12 @@ type Deps struct {
 	labelsDisabled bool
 	// stateLabels maps PR number to the label we set, for cleanup after it leaves the open list.
 	stateLabels map[int64]string
+	// batchLabels holds batch labels the repo may still have. A batch's PRs close when it lands,
+	// so its label is in no open PR's labels and only this set leads to its deletion.
+	batchLabels map[string]bool
+	// batchLabelsListed is set once the repo's labels were read, which catches labels of batches
+	// that ended before this process started.
+	batchLabelsListed bool
 	// hintedSHAs dedupes stack-hint statuses per head SHA.
 	hintedSHAs map[string]bool
 	// blockedStatus: head SHA -> last "blocked"/"draft" description posted.

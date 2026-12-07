@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -298,6 +299,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+apiV3+"/repos/{o}/{r}/issues/{n}/labels", s.hAddLabels)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/issues/{n}/events", s.hIssueEvents)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/collaborators/{u}/permission", s.hPermission)
+	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/labels", s.hListLabels)
 	mux.HandleFunc("POST "+apiV3+"/repos/{o}/{r}/labels", s.hCreateLabel)
 	mux.HandleFunc("DELETE "+apiV3+"/repos/{o}/{r}/labels/{l...}", s.hDeleteLabel)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/compare/{basehead...}", s.hCompare)
@@ -876,6 +878,17 @@ func (s *Server) hRemoveLabel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 404, map[string]any{"message": "Label does not exist"})
+}
+
+func (s *Server) hListLabels(w http.ResponseWriter, r *http.Request) {
+	rp, ok := s.repoOr404(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	names := slices.Sorted(maps.Keys(rp.Labels))
+	s.mu.Unlock()
+	writeJSON(w, 200, labelsJSON(names))
 }
 
 func (s *Server) hCreateLabel(w http.ResponseWriter, r *http.Request) {
