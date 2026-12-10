@@ -66,7 +66,16 @@ func (g *gitCache) repoPath(url, owner, repo string) string {
 
 func (g *gitCache) runner(ctx context.Context, dir string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", append(append([]string{}, g.authFlags...), args...)...)
+		// Keep gc/maintenance in the foreground so PID 1 does not accumulate
+		// zombies and housekeeping stays inside the per-repo lock.
+		gitArgs := make([]string, 0, 4+len(g.authFlags)+len(args))
+		gitArgs = append(gitArgs,
+			"-c", "gc.autoDetach=false",
+			"-c", "maintenance.autoDetach=false",
+		)
+		gitArgs = append(gitArgs, g.authFlags...)
+		gitArgs = append(gitArgs, args...)
+		cmd := exec.CommandContext(ctx, "git", gitArgs...)
 		cmd.Dir = dir
 		cmd.Env = append(
 			os.Environ(),

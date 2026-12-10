@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,5 +196,46 @@ func TestMergeCommit(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestGitCache_AutoDetachDisabled verifies runner() forces gc.autoDetach and
+// maintenance.autoDetach to false (overriding repo-local true settings) and
+// leaves authFlags intact across multiple invocations.
+func TestGitCache_AutoDetachDisabled(t *testing.T) {
+	origin, _ := newOriginRepo(t)
+	authFlags := []string{"-c", "http.https://example.invalid/.extraheader=Authorization: token secret"}
+	wantAuth := slices.Clone(authFlags)
+	g := newGitCache(t.TempDir(), authFlags, func(s string) string { return s })
+	ctx := context.Background()
+	refs := []string{"+refs/heads/main:refs/heads/main"}
+
+	err := g.withRepo(ctx, origin, "o", "r", refs, func(run gitRunFunc) error {
+		for _, key := range []string{"gc.autoDetach", "maintenance.autoDetach"} {
+			if _, err := run("config", key, "true"); err != nil {
+				return err
+			}
+			out, err := run("config", "--get", key)
+			if err != nil {
+				return err
+			}
+			if got := strings.TrimSpace(out); got != "false" {
+				t.Errorf("%s = %q, want %q", key, got, "false")
+			}
+		}
+		out, err := run("config", "--get", "http.https://example.invalid/.extraheader")
+		if err != nil {
+			return err
+		}
+		if got := strings.TrimSpace(out); got != "Authorization: token secret" {
+			t.Errorf("extraheader = %q, want %q", got, "Authorization: token secret")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(g.authFlags, wantAuth) {
+		t.Errorf("authFlags mutated: got %v, want %v", g.authFlags, wantAuth)
 	}
 }
