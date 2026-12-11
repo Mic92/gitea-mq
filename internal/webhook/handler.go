@@ -149,10 +149,23 @@ func routeCheck(ctx context.Context, rm *RepoMonitor, svc *queue.Service, sha, c
 	if entry == nil {
 		return
 	}
+	if c.RunID != 0 && supersededRun(ctx, rm.Deps, sha, checkCtx, c.RunID) {
+		return
+	}
 
 	if err := monitor.ApplyCheck(ctx, rm.Deps, entry, checkCtx, c); err != nil {
 		slog.Error("failed to process check status", "pr", entry.PrNumber, "err", err)
 	}
+}
+
+// supersededRun reports whether GitHub has a newer run of this check, whose own event will follow.
+func supersededRun(ctx context.Context, deps *monitor.Deps, sha, checkCtx string, runID int64) bool {
+	checks, err := deps.Forge.GetCheckStates(ctx, deps.Owner, deps.Repo, sha)
+	if err != nil {
+		slog.Warn("failed to look up newer check runs", "sha", sha, "context", checkCtx, "err", err)
+		return false
+	}
+	return checks[checkCtx].RunID > runID
 }
 
 // statusEvent is the subset of Gitea's commit_status webhook payload we need.
