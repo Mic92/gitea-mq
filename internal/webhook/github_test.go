@@ -2,11 +2,17 @@ package webhook_test
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/Mic92/gitea-mq/internal/forge"
 	"github.com/Mic92/gitea-mq/internal/monitor"
+	"github.com/Mic92/gitea-mq/internal/store/pg"
+	"github.com/Mic92/gitea-mq/internal/testutil"
 	"github.com/Mic92/gitea-mq/internal/webhook"
 )
 
@@ -78,5 +84,44 @@ func TestGithubHandler_InstallationTriggersDiscovery(t *testing.T) {
 	ghPost(t, h, "installation_repositories", `{"action":"added"}`, true)
 	if fired != 2 {
 		t.Errorf("discovery fired=%d want 2", fired)
+	}
+}
+
+// Workflow concurrency cancels the older run; GitHub judges the PR by the newer one.
+func TestGithubHandler_CheckRunIgnoresSupersededRun(t *testing.T) {
+	svc, _, repoID := testutil.TestQueueService(t)
+	testutil.EnqueueTesting(t, svc, repoID, 7, "pr-head", "merge-sha")
+	f := &forge.MockForge{
+		GetCheckStatesFn: func(context.Context, string, string, string) (map[string]forge.Check, error) {
+			return map[string]forge.Check{"ci": {State: pg.CheckStatePending, RunID: 2}}, nil
+		},
+	}
+	rm := &webhook.RepoMonitor{Deps: &monitor.Deps{
+		Forge: f, Queue: svc, Owner: "org", Repo: "app", RepoID: repoID, CheckTimeout: time.Hour,
+	}}
+	h := webhook.GithubHandler([]byte(testSecret), webhook.MapRepoLookup{"github:org/app": rm}, svc, nil)
+
+	post := func(id int, conclusion string) {
+		body := fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"name":"ci","status":"completed","conclusion":%q,"head_sha":"merge-sha"},"repository":{"name":"app","owner":{"login":"org"}}}`, id, conclusion)
+		if w := ghPost(t, h, "check_run", body, true); w.Code != http.StatusOK {
+			t.Fatalf("run %d: code=%d", id, w.Code)
+		}
+	}
+
+	post(1, "cancelled")
+	if calls := f.CallsTo("MirrorCheck"); len(calls) != 0 {
+		t.Fatalf("superseded run mirrored: %+v", calls)
+	}
+	if e, err := svc.GetEntry(t.Context(), repoID, 7); err != nil || e == nil {
+		t.Fatalf("superseded run dequeued PR: entry=%v err=%v", e, err)
+	}
+
+	post(2, "success")
+	calls := f.CallsTo("MirrorCheck")
+	if len(calls) != 1 {
+		t.Fatalf("latest run mirrored %d times, want 1", len(calls))
+	}
+	if got := calls[0].Args[4].(forge.Check).State; got != pg.CheckStateSuccess {
+		t.Errorf("mirrored state = %q, want success", got)
 	}
 }
