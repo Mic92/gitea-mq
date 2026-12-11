@@ -35,11 +35,11 @@ type Deps struct {
 
 // BatchHandler dispatches a raw check event to the batch engine. Defined
 // here so monitor does not import internal/batch (the engine imports monitor
-// for ResolveRequiredChecks/EvaluateChecks). The engine persists the check
-// itself, after its stale-SHA guard, so a late event cannot pollute the
-// ledger of a newer build.
+// for ResolveRequiredChecks/EvaluateChecks). The engine mirrors and persists
+// the check itself, after its stale-SHA guard, so a late event can neither
+// pollute the ledger of a newer build nor reopen a mirror after landing.
 type BatchHandler interface {
-	HandleCheck(ctx context.Context, entry *pg.QueueEntry, checkCtx string, state pg.CheckState, targetURL string) error
+	HandleCheck(ctx context.Context, entry *pg.QueueEntry, checkCtx string, c forge.Check) error
 }
 
 type CheckResult int
@@ -221,21 +221,26 @@ func removeFromQueue(ctx context.Context, deps *Deps, entry *pg.QueueEntry, reas
 // it to the monitor. Shared by the webhook handler (Gitea status events) and
 // the poller's status poll (Forgejo, which has no status webhook).
 func ApplyCheck(ctx context.Context, deps *Deps, entry *pg.QueueEntry, checkCtx string, c forge.Check) error {
+	if deps.Batch != nil && entry.ActiveBatchID.Valid {
+		return deps.Batch.HandleCheck(ctx, entry, checkCtx, c)
+	}
+	MirrorCheck(ctx, deps.Forge, deps.Owner, deps.Repo, entry, checkCtx, c)
+	return ProcessCheckStatus(ctx, deps, entry, checkCtx, c.State, c.TargetURL)
+}
+
+// MirrorCheck copies a merge-branch check onto the PR head under the
+// gitea-mq/ prefix.
+func MirrorCheck(ctx context.Context, f forge.Forge, owner, repo string, entry *pg.QueueEntry, checkCtx string, c forge.Check) {
 	mirrorCtx := forge.MirrorContextPrefix + checkCtx
-	if err := deps.Forge.MirrorCheck(ctx, deps.Owner, deps.Repo, entry.PrHeadSha, mirrorCtx, c); err != nil {
+	if err := f.MirrorCheck(ctx, owner, repo, entry.PrHeadSha, mirrorCtx, c); err != nil {
 		slog.Warn("failed to mirror status to PR head", "pr", entry.PrNumber, "context", mirrorCtx, "err", err)
 	}
-	return ProcessCheckStatus(ctx, deps, entry, checkCtx, c.State, c.TargetURL)
 }
 
 // ProcessCheckStatus is the main entry point called when a webhook delivers
 // a commit status event for a merge branch. It records the status, evaluates
 // checks, and triggers success/failure handling as appropriate.
 func ProcessCheckStatus(ctx context.Context, deps *Deps, entry *pg.QueueEntry, checkContext string, checkState pg.CheckState, targetURL string) error {
-	if deps.Batch != nil && entry.ActiveBatchID.Valid {
-		return deps.Batch.HandleCheck(ctx, entry, checkContext, checkState, targetURL)
-	}
-
 	if err := deps.Queue.SaveCheckStatus(ctx, entry.ID, checkContext, checkState, targetURL); err != nil {
 		return fmt.Errorf("save check status for PR #%d: %w", entry.PrNumber, err)
 	}
