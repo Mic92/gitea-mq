@@ -74,10 +74,12 @@ func (g *gitCache) runner(ctx context.Context, dir string) func(args ...string) 
 			"GIT_AUTHOR_NAME=gitea-mq", "GIT_AUTHOR_EMAIL=gitea-mq@localhost",
 			"GIT_COMMITTER_NAME=gitea-mq", "GIT_COMMITTER_EMAIL=gitea-mq@localhost",
 		)
-		out, err := cmd.CombinedOutput()
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		if err != nil {
 			return string(out), fmt.Errorf("git %s: %w\n%s",
-				g.redact(strings.Join(args, " ")), err, g.redact(string(out)))
+				g.redact(strings.Join(args, " ")), err, g.redact(stderr.String()))
 		}
 		return string(out), nil
 	}

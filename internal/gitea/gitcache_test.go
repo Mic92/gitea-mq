@@ -197,3 +197,29 @@ func TestMergeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestMergeCommit_IgnoresStderr verifies git's stderr chatter (auto-gc
+// notices, warnings) never ends up in the object IDs read back from git.
+func TestMergeCommit_IgnoresStderr(t *testing.T) {
+	origin, work := newOriginRepo(t)
+	gitIn(t, work, "checkout", "-q", "-b", "feature")
+	head := commitFile(t, work, "other", "x\n", "feature")
+	gitIn(t, work, "push", "-q", "origin", "feature")
+
+	t.Setenv("GIT_TRACE", "1") // every git command now writes to stderr
+	g := newTestCache(t)
+	refs := []string{"+refs/heads/main:refs/heads/main", head}
+	err := g.withRepo(context.Background(), origin, "o", "r", refs, func(run gitRunFunc) error {
+		sha, _, err := mergeCommit(run, "refs/heads/main", head, "merge")
+		if err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+		if typ, _ := run("cat-file", "-t", sha); strings.TrimSpace(typ) != "commit" {
+			t.Errorf("merge returned %q, not a commit", sha)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
