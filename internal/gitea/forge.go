@@ -24,6 +24,40 @@ type giteaForge struct {
 	caps     forge.Capabilities
 
 	labels sync.Map
+
+	// autoMerge caches the timeline-derived auto-merge flag per PR, keyed by
+	// "owner/repo#index". An entry is valid while the PR's updated_at is
+	// unchanged: Gitea bumps it on every timeline event (comment, label,
+	// scheduled/cancelled merge), so unchanged PRs cost no timeline request.
+	autoMerge sync.Map
+}
+
+type autoMergeEntry struct {
+	updatedAt time.Time
+	enabled   bool
+}
+
+// autoMergeFor returns whether auto-merge is scheduled on pr, fetching the
+// timeline only when the PR changed since the last lookup.
+func (f *giteaForge) autoMergeFor(ctx context.Context, owner, name string, pr *PR) (bool, error) {
+	key := fmt.Sprintf("%s/%s#%d", owner, name, pr.Index)
+	cacheable := !pr.UpdatedAt.IsZero()
+	if cacheable {
+		if v, ok := f.autoMerge.Load(key); ok {
+			if e := v.(autoMergeEntry); e.updatedAt.Equal(pr.UpdatedAt) {
+				return e.enabled, nil
+			}
+		}
+	}
+	timeline, err := f.client.GetPRTimeline(ctx, owner, name, pr.Index)
+	if err != nil {
+		return false, err
+	}
+	enabled := HasAutomergeScheduled(timeline)
+	if cacheable {
+		f.autoMerge.Store(key, autoMergeEntry{updatedAt: pr.UpdatedAt, enabled: enabled})
+	}
+	return enabled, nil
 }
 
 // NewForge wraps a Gitea Client as a forge.Forge. baseURL is the Gitea
@@ -121,7 +155,7 @@ func toForgePR(pr *PR, autoMerge bool) forge.PR {
 
 // ListOpenPRs populates AutoMergeEnabled per PR by inspecting timelines so
 // the poller can stay forge-agnostic. This costs one extra request per open
-// PR, matching what the Gitea poller did before the forge refactor.
+// PR whose updated_at changed since the last poll (cached otherwise).
 func (f *giteaForge) ListOpenPRs(ctx context.Context, owner, name string) ([]forge.PR, error) {
 	prs, err := f.client.ListOpenPRs(ctx, owner, name)
 	if err != nil {
@@ -129,11 +163,11 @@ func (f *giteaForge) ListOpenPRs(ctx context.Context, owner, name string) ([]for
 	}
 	out := make([]forge.PR, 0, len(prs))
 	for i := range prs {
-		timeline, err := f.client.GetPRTimeline(ctx, owner, name, prs[i].Index)
+		autoMerge, err := f.autoMergeFor(ctx, owner, name, &prs[i])
 		if err != nil {
 			return nil, fmt.Errorf("get timeline for PR #%d: %w", prs[i].Index, err)
 		}
-		out = append(out, toForgePR(&prs[i], HasAutomergeScheduled(timeline)))
+		out = append(out, toForgePR(&prs[i], autoMerge))
 	}
 	return out, nil
 }
@@ -143,11 +177,11 @@ func (f *giteaForge) GetPR(ctx context.Context, owner, name string, number int64
 	if err != nil {
 		return nil, err
 	}
-	timeline, err := f.client.GetPRTimeline(ctx, owner, name, number)
+	autoMerge, err := f.autoMergeFor(ctx, owner, name, pr)
 	if err != nil {
 		return nil, err
 	}
-	fp := toForgePR(pr, HasAutomergeScheduled(timeline))
+	fp := toForgePR(pr, autoMerge)
 	return &fp, nil
 }
 
