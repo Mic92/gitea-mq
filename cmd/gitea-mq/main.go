@@ -67,6 +67,7 @@ func run() error {
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
 		"batch_join_window", cfg.BatchJoinWindow,
+		"batch_linear", cfg.BatchLinear,
 	)
 
 	// Graceful shutdown context.
@@ -118,7 +119,7 @@ func run() error {
 			slog.Warn("github: sync app webhook config failed", "err", err)
 		}
 		readyChecks = append(readyChecks, health.Check{Name: "github", Probe: app.Ping})
-		forges.Register(github.NewForge(app, ""))
+		forges.Register(github.NewForge(app, "", github.WithGitCache(gitCache)))
 		discSources = append(discSources, discovery.Source{
 			Kind: forge.KindGithub,
 			List: github.InstallationSource(app),
@@ -143,6 +144,7 @@ func run() error {
 		SkipQueueIfUpToDate: cfg.SkipQueueIfUpToDate,
 		BatchMax:            cfg.BatchMax,
 		BatchJoinWindow:     cfg.BatchJoinWindow,
+		BatchLinear:         cfg.BatchLinear,
 		BisectMaxSteps:      cfg.BisectMaxSteps,
 	})
 

@@ -85,6 +85,7 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_LABEL_PREFIX` | no | `mq/` | Prefix of the queue state labels set on PRs (see [Queue labels](#queue-labels)); set to `none` to disable |
 | `GITEA_MQ_BATCH_MAX` | no | `1` | Max PRs tested together as one batch. `1` = batching off (legacy behaviour). `0` = everything currently queued |
 | `GITEA_MQ_BATCH_JOIN_WINDOW` | no | `0` | How long a building batch still accepts newly queued PRs, e.g. `2m` (see [Batching](#batching-bors-style)). `0` = off |
+| `GITEA_MQ_BATCH_LINEAR` | no | `false` | Build each batch as one commit per PR on the target tip instead of merge commits, pushed once; the target gets linear history. Needs `GITEA_MQ_BATCH_MAX` ≠ 1. See [Linear history](#linear-history) |
 | `GITEA_MQ_BISECT_MAX_STEPS` | no | `0` | Cap on CI builds spent bisecting one batch. `0` = unlimited |
 | `GITEA_MQ_REFRESH_INTERVAL` | no | `10s` | Dashboard auto-refresh interval |
 | `GITEA_MQ_DISCOVERY_INTERVAL` | no | `5m` | How often to re-scan Gitea topics and GitHub installations |
@@ -116,6 +117,33 @@ With `GITEA_MQ_BATCH_JOIN_WINDOW` set, a PR queued shortly after a batch started
 joins it instead of waiting for the next one. Each join restarts the batch's CI
 and the window, so keep it short relative to your CI time. Full or bisecting
 batches and stacks are not joined.
+### Linear history
+
+With `GITEA_MQ_BATCH_LINEAR=true`, gitea-mq builds the batch branch in its own
+git cache instead of through the forge's merge API: each PR, in queue order,
+is replayed onto the target tip as one commit whose only parent is the
+previous one (the three-way merge of the tip and the PR head, like a squash
+merge). A PR of one commit keeps its author, date and message; a longer PR is
+squashed under `<title> (#<n>)` with its commit subjects. The branch is pushed
+once, at the final SHA, so CI starts one run per build and the target never
+gets "Merge ... into gitea-mq/batch/N" commits. On green the target is
+fast-forwarded to exactly that tested SHA, as before.
+
+- A PR that conflicts with the tip or with an earlier PR in the batch is
+  removed with a comment; the others are built without it. Bisection rebuilds
+  each half the same way.
+- If the forge refuses the push (for a GitHub App this is typically a commit
+  touching `.github/workflows/` without the App's **Workflows: read and
+  write** permission), the batch is bisected until the PR it refuses is alone,
+  which is removed with the forge's message ; the rest land.
+- The replayed commits are new, so the forge never sees the PR head on the
+  target: every landed PR is closed with a "Merged as `<sha>`" comment and
+  shows as closed, not merged.
+- Stacks keep the merge build and land through GitHub's stack merge.
+- `GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE` does not apply: the batch commit is
+  always rebuilt.
+- GitHub needs no extra setup beyond the permission above: git runs over
+  HTTPS with the App's installation token, in `GITEA_MQ_CACHE_DIR`.
 
 Trade-offs and prerequisites:
 
@@ -125,9 +153,9 @@ Trade-offs and prerequisites:
   - **Gitea**: add the API token's user to the branch protection's *push
     whitelist*. If you forget, every PR in the batch is removed with a comment
     naming the branch and the user to add.
-- Batched PRs land as **merge commits** regardless of the repo's configured
-  merge style. A single PR that already contains the target tip is landed
-  by fast-forwarding to its head (no merge commit, no extra CI run). Repos that mandate squash/rebase should leave `BATCH_MAX=1`.
+- Without `GITEA_MQ_BATCH_LINEAR`, batched PRs land as **merge commits**
+  regardless of the repo's configured merge style. A single PR that already contains the target tip is landed
+  by fast-forwarding to its head (no merge commit, no extra CI run). Repos that mandate squash/rebase should set `GITEA_MQ_BATCH_LINEAR=true` or leave `BATCH_MAX=1`.
 - A GitHub stack is tested alone and landed by GitHub's atomic stack merge
   instead of a fast-forward, which would leave every member above the bottom
   open. The repo's merge method decides the resulting commits.
