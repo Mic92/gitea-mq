@@ -14,6 +14,7 @@ import (
 	"github.com/Mic92/gitea-mq/internal/config"
 	"github.com/Mic92/gitea-mq/internal/discovery"
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 	"github.com/Mic92/gitea-mq/internal/gitea"
 	"github.com/Mic92/gitea-mq/internal/github"
 	"github.com/Mic92/gitea-mq/internal/health"
@@ -81,6 +82,8 @@ func run() error {
 
 	queueSvc := queue.NewService(pool)
 	forges := forge.NewSet()
+	gitCache := gitcache.New(cfg.CacheDir)
+	gitCache.CleanupStale(gitcache.DefaultCacheMaxAge)
 	var discSources []discovery.Source
 
 	readyChecks := []health.Check{{Name: "database", Probe: pool.Ping}}
@@ -89,8 +92,7 @@ func run() error {
 	if cfg.Gitea != nil {
 		giteaClient := gitea.NewHTTPClient(cfg.Gitea.URL, cfg.Gitea.Token)
 		readyChecks = append(readyChecks, health.Check{Name: "gitea", Probe: giteaClient.Ping})
-		giteaClient.SetGitCacheDir(cfg.CacheDir)
-		giteaClient.CleanupGitCache(gitea.DefaultCacheMaxAge)
+		giteaClient.SetGitCache(gitCache)
 		forges.Register(gitea.NewForge(giteaClient, cfg.Gitea.URL))
 		giteaWebhookSecret = cfg.Gitea.WebhookSecret
 		if cfg.Gitea.Topic != "" {
