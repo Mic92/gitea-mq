@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,25 +18,42 @@ import (
 	gh "github.com/google/go-github/v84/github"
 
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 )
 
 var (
 	_ forge.Forge         = (*githubForge)(nil)
 	_ forge.StackResolver = (*githubForge)(nil)
+	_ forge.LinearBuilder = (*githubForge)(nil)
 )
 
 type githubForge struct {
 	app       *App
 	htmlURL   string // https://github.com or GHES web root
+	gitCache  *gitcache.Cache
 	checkRuns checkRunCache
 
 	labels sync.Map
 }
 
 // NewForge wraps a GitHub App as a forge. htmlURL is the user-facing web root
-// (distinct from the API base URL); empty defaults to github.com.
-func NewForge(app *App, htmlURL string) forge.Forge {
-	return &githubForge{app: app, htmlURL: cmp.Or(htmlURL, "https://github.com")}
+// (distinct from the API base URL); empty defaults to github.com. Only
+// BuildLinear needs gitCache.
+func NewForge(app *App, htmlURL string, gitCache *gitcache.Cache) forge.Forge {
+	return &githubForge{app: app, htmlURL: cmp.Or(htmlURL, "https://github.com"), gitCache: gitCache}
+}
+
+func (f *githubForge) BuildLinear(ctx context.Context, owner, name, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error) {
+	token, err := f.app.repoToken(ctx, owner, name)
+	if err != nil {
+		return "", nil, fmt.Errorf("installation token for %s/%s: %w", owner, name, err)
+	}
+	auth := gitcache.Auth{
+		URL: f.htmlURL + "/", Scheme: "Basic",
+		Credential: base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token)),
+	}
+	url := fmt.Sprintf("%s/%s/%s.git", f.htmlURL, owner, name)
+	return f.gitCache.BuildLinear(ctx, url, auth, owner, name, base, picks, branch)
 }
 
 func (f *githubForge) Kind() forge.Kind { return forge.KindGithub }

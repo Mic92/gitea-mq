@@ -86,7 +86,11 @@ func runner(ctx context.Context, dir string, auth Auth) Run {
 		// Background gc would outlive the repo lock and leave zombies behind
 		// when gitea-mq runs as PID 1.
 		gitArgs := slices.Concat(
-			[]string{"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"},
+			[]string{
+				"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
+				// Set here because callers can override -c but not the environment.
+				"-c", "author.name=gitea-mq", "-c", "author.email=gitea-mq@localhost",
+			},
 			auth.flags(),
 			args,
 		)
@@ -95,7 +99,6 @@ func runner(ctx context.Context, dir string, auth Auth) Run {
 		cmd.Env = append(
 			os.Environ(),
 			"GIT_TERMINAL_PROMPT=0",
-			"GIT_AUTHOR_NAME=gitea-mq", "GIT_AUTHOR_EMAIL=gitea-mq@localhost",
 			"GIT_COMMITTER_NAME=gitea-mq", "GIT_COMMITTER_EMAIL=gitea-mq@localhost",
 		)
 		var stderr strings.Builder

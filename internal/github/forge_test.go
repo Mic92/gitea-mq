@@ -21,7 +21,7 @@ func newTestForge(t *testing.T) (*ghfake.Server, forge.Forge) {
 	srv.AddInstallation(100, "org/app")
 	// htmlURL irrelevant for API tests; use github.com so URL helpers are
 	// asserted against the production shape.
-	return srv, githubpkg.NewForge(newTestApp(t, srv), "")
+	return srv, githubpkg.NewForge(newTestApp(t, srv), "", nil)
 }
 
 func TestForge_URLHelpers(t *testing.T) {
@@ -91,7 +91,7 @@ func TestForge_SetMQStatus_Upsert(t *testing.T) {
 	}
 
 	// Fresh forge instance, same server state: cold cache must find existing.
-	f2 := githubpkg.NewForge(newTestApp(t, srv), "")
+	f2 := githubpkg.NewForge(newTestApp(t, srv), "", nil)
 	if err := f2.SetMQStatus(ctx, "org", "app", "abc", forge.MQStatus{State: pg.CheckStateFailure}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
