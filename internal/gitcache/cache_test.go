@@ -1,4 +1,4 @@
-package gitea
+package gitcache
 
 import (
 	"context"
@@ -52,9 +52,9 @@ func commitFile(t *testing.T, work, name, content, msg string) string {
 	return gitIn(t, work, "rev-parse", "HEAD")
 }
 
-func newTestCache(t *testing.T) *gitCache {
+func newTestCache(t *testing.T) *Cache {
 	t.Helper()
-	return newGitCache(t.TempDir(), nil, func(s string) string { return s })
+	return New(t.TempDir())
 }
 
 // TestGitCache_IncrementalFetch verifies the clone persists across operations
@@ -65,7 +65,7 @@ func TestGitCache_IncrementalFetch(t *testing.T) {
 	ctx := context.Background()
 	refs := []string{"+refs/heads/main:refs/heads/main"}
 
-	if err := g.withRepo(ctx, origin, "o", "r", refs, func(run gitRunFunc) error {
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "r", refs, func(run Run) error {
 		_, err := run("rev-parse", "refs/heads/main")
 		return err
 	}); err != nil {
@@ -75,7 +75,7 @@ func TestGitCache_IncrementalFetch(t *testing.T) {
 	sha2 := commitFile(t, work, "g", "more\n", "second")
 	gitIn(t, work, "push", "-q", "origin", "main")
 
-	if err := g.withRepo(ctx, origin, "o", "r", refs, func(run gitRunFunc) error {
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "r", refs, func(run Run) error {
 		out, err := run("rev-parse", "refs/heads/main")
 		if err != nil {
 			return err
@@ -87,6 +87,16 @@ func TestGitCache_IncrementalFetch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("second withRepo: %v", err)
 	}
+
+	// A cancelled fetch, e.g. on shutdown, must not delete the clone.
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "r", refs, func(Run) error { return nil }); err == nil {
+		t.Fatal("cancelled fetch succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(g.repoPath(origin, "o", "r"), "HEAD")); err != nil {
+		t.Fatalf("clone was deleted: %v", err)
+	}
 }
 
 // TestGitCache_CorruptionRecreates verifies a corrupted cache is rebuilt
@@ -97,7 +107,7 @@ func TestGitCache_CorruptionRecreates(t *testing.T) {
 	ctx := context.Background()
 	refs := []string{"+refs/heads/main:refs/heads/main"}
 
-	if err := g.withRepo(ctx, origin, "o", "r", refs, func(gitRunFunc) error { return nil }); err != nil {
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "r", refs, func(Run) error { return nil }); err != nil {
 		t.Fatalf("seed cache: %v", err)
 	}
 
@@ -117,7 +127,7 @@ func TestGitCache_CorruptionRecreates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := g.withRepo(ctx, origin, "o", "r", refs, func(run gitRunFunc) error {
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "r", refs, func(run Run) error {
 		_, err := run("cat-file", "-e", "refs/heads/main^{commit}")
 		return err
 	}); err != nil {
@@ -133,10 +143,10 @@ func TestGitCache_CleanupStale(t *testing.T) {
 	ctx := context.Background()
 	refs := []string{"+refs/heads/main:refs/heads/main"}
 
-	if err := g.withRepo(ctx, origin, "o", "fresh", refs, func(gitRunFunc) error { return nil }); err != nil {
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "fresh", refs, func(Run) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.withRepo(ctx, origin, "o", "stale", refs, func(gitRunFunc) error { return nil }); err != nil {
+	if err := g.WithRepo(ctx, origin, Auth{}, "o", "stale", refs, func(Run) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	stalePath := g.repoPath(origin, "o", "stale")
@@ -145,7 +155,7 @@ func TestGitCache_CleanupStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g.cleanupStale(24 * time.Hour)
+	g.CleanupStale(24 * time.Hour)
 
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Errorf("stale cache still present: %v", err)
@@ -175,8 +185,8 @@ func TestMergeCommit(t *testing.T) {
 
 	g := newTestCache(t)
 	refs := []string{"+refs/heads/main:refs/heads/main", clean, conflict}
-	err := g.withRepo(context.Background(), origin, "o", "r", refs, func(run gitRunFunc) error {
-		sha, _, err := mergeCommit(run, "refs/heads/main", clean, "merge clean")
+	err := g.WithRepo(context.Background(), origin, Auth{}, "o", "r", refs, func(run Run) error {
+		sha, _, err := MergeCommit(run, "refs/heads/main", clean, "merge clean")
 		if err != nil || sha == "" {
 			t.Fatalf("clean merge: sha=%q err=%v", sha, err)
 		}
@@ -184,7 +194,7 @@ func TestMergeCommit(t *testing.T) {
 			t.Errorf("expected 2-parent merge commit, got %q", parents)
 		}
 
-		sha, out, err := mergeCommit(run, "refs/heads/main", conflict, "merge conflict")
+		sha, out, err := MergeCommit(run, "refs/heads/main", conflict, "merge conflict")
 		if err != nil {
 			t.Fatalf("conflict merge errored: %v", err)
 		}
