@@ -80,18 +80,19 @@ func TestLoad_BatchMax(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.BatchMax != 1 || cfg.BisectMaxSteps != 0 {
-		t.Fatalf("defaults: BatchMax=%d BisectMaxSteps=%d", cfg.BatchMax, cfg.BisectMaxSteps)
+	if cfg.BatchMax != 1 || cfg.BisectMaxSteps != 0 || cfg.BatchJoinWindow != 0 {
+		t.Fatalf("defaults: BatchMax=%d BisectMaxSteps=%d BatchJoinWindow=%v", cfg.BatchMax, cfg.BisectMaxSteps, cfg.BatchJoinWindow)
 	}
 
 	t.Setenv("GITEA_MQ_BATCH_MAX", "0")
 	t.Setenv("GITEA_MQ_BISECT_MAX_STEPS", "5")
+	t.Setenv("GITEA_MQ_BATCH_JOIN_WINDOW", "90s")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.BatchMax != 0 || cfg.BisectMaxSteps != 5 {
-		t.Fatalf("override: BatchMax=%d BisectMaxSteps=%d", cfg.BatchMax, cfg.BisectMaxSteps)
+	if cfg.BatchMax != 0 || cfg.BisectMaxSteps != 5 || cfg.BatchJoinWindow != 90*time.Second {
+		t.Fatalf("override: BatchMax=%d BisectMaxSteps=%d BatchJoinWindow=%v", cfg.BatchMax, cfg.BisectMaxSteps, cfg.BatchJoinWindow)
 	}
 
 	t.Setenv("GITEA_MQ_BATCH_MAX", "-1")

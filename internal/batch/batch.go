@@ -66,6 +66,7 @@ type Engine struct {
 	ExternalURL string
 
 	BatchMax       int
+	JoinWindow     time.Duration // how long a building batch accepts late PRs; 0 = never
 	BisectMaxSteps int
 	CheckTimeout   time.Duration
 	FallbackChecks []string
@@ -215,6 +216,56 @@ func (e *Engine) FormAndBuild(ctx context.Context, targetBranch string) (*pg.Bat
 	return b, e.Build(ctx, b)
 }
 
+// JoinLate adds queued PRs to the live batch and restarts its CI, as long as
+// the batch is younger than JoinWindow and has not begun to bisect or land.
+func (e *Engine) JoinLate(ctx context.Context, targetBranch string) error {
+	if e.JoinWindow <= 0 {
+		return nil
+	}
+	defer e.lock(targetBranch)()
+	b, err := e.Queue.GetLiveBatch(ctx, e.RepoID, targetBranch)
+	if err != nil || b == nil || !e.joinable(b) {
+		return err
+	}
+	joiners, err := e.joiners(ctx, b)
+	if err != nil || len(joiners) == 0 {
+		return err
+	}
+	if err := e.Queue.JoinBatch(ctx, b, ids(joiners)); err != nil {
+		return err
+	}
+	slog.Info("batch joined late", "batch", b.ID, "joined", len(joiners), "members", len(b.MemberIds))
+	return e.Build(ctx, b)
+}
+
+func (e *Engine) joinable(b *pg.Batch) bool {
+	whole := len(b.CurrentIds)+len(b.EjectedIds) == len(b.MemberIds)
+	full := e.BatchMax > 0 && len(b.CurrentIds) >= e.BatchMax
+	return b.State == pg.BatchStateTesting && whole && !full &&
+		time.Since(b.TestingStartedAt.Time) < e.JoinWindow
+}
+
+// joiners returns the queued entries that fit into b. Stack tops land on their
+// own (see deferStackTops), so joining one would only restart CI for nothing.
+func (e *Engine) joiners(ctx context.Context, b *pg.Batch) ([]pg.QueueEntry, error) {
+	current, err := e.Queue.GetEntriesByIDs(ctx, b.CurrentIds)
+	if err != nil {
+		return nil, fmt.Errorf("load batch members: %w", err)
+	}
+	queued, err := e.Queue.QueuedHead(ctx, e.RepoID, b.TargetBranch, e.BatchMax-len(current))
+	if err != nil {
+		return nil, err
+	}
+	if len(current) == 0 || len(queued) == 0 || queued[0].Priority != current[0].Priority {
+		return nil, nil
+	}
+	cut, err := e.firstStackTop(ctx, slices.Concat(current, queued))
+	if err != nil {
+		return nil, fmt.Errorf("resolve stacks: %w", err)
+	}
+	return queued[:max(cut-len(current), 0)], nil
+}
+
 // Build constructs the batch branch by merging current_ids onto the target
 // tip. Conflicting members are ejected and construction continues. On success
 // the batch transitions to testing and every current entry's merge_branch_*
@@ -328,6 +379,16 @@ func (e *Engine) isStackTop(ctx context.Context, ent *pg.QueueEntry) (bool, erro
 	return unmerged >= 2, nil
 }
 
+// firstStackTop returns the index of the first stack top, or len(entries).
+func (e *Engine) firstStackTop(ctx context.Context, entries []pg.QueueEntry) (int, error) {
+	for i := range entries {
+		if top, err := e.isStackTop(ctx, &entries[i]); err != nil || top {
+			return i, err
+		}
+	}
+	return len(entries), nil
+}
+
 // deferStackTops keeps stack tops out of shared batches, since a stack lands
 // through the forge's merge and not by fast-forward to a batch SHA. Entries
 // before the first stack top stay current, or the stack top alone when it
@@ -336,17 +397,11 @@ func (e *Engine) deferStackTops(ctx context.Context, b *pg.Batch, entries []pg.Q
 	if len(entries) < 2 {
 		return entries, nil
 	}
-	cut := len(entries)
-	for i := range entries {
-		top, err := e.isStackTop(ctx, &entries[i])
-		if err != nil {
-			return nil, err
-		}
-		if top {
-			cut = max(i, 1)
-			break
-		}
+	cut, err := e.firstStackTop(ctx, entries)
+	if err != nil {
+		return nil, err
 	}
+	cut = max(cut, 1)
 	if cut == len(entries) {
 		return entries, nil
 	}

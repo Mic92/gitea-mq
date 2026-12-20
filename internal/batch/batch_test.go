@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Mic92/gitea-mq/internal/batch"
 	"github.com/Mic92/gitea-mq/internal/forge"
@@ -921,5 +922,105 @@ func TestRunRef_StartupDropsOnlyFinished(t *testing.T) {
 	}
 	if _, ok := refs[dead]; ok {
 		t.Fatalf("stale pin kept across restart: %v", refs)
+	}
+}
+
+func enqueue(t *testing.T, e *batch.Engine, prs ...int64) {
+	t.Helper()
+	for _, n := range prs {
+		if _, err := e.Queue.Enqueue(t.Context(), e.RepoID, n, fmt.Sprintf("sha%d", n), "main", false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestJoinLate(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20)
+	e.JoinWindow, e.BatchMax = time.Hour, 3
+	if _, err := e.FormAndBuild(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	enqueue(t, e, 30, 40)
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	b := mustLive(t, svc, ctx, e.RepoID)
+	wantSHA := "m(m(m(main0,sha10),sha20),sha30)"
+	if b.State != pg.BatchStateTesting || b.BranchSha.String != wantSHA {
+		t.Fatalf("batch not rebuilt with #30: %+v", b)
+	}
+	if ent, _ := svc.GetEntry(ctx, e.RepoID, 30); ent.MergeBranchSha.String != wantSHA || ent.ActiveBatchID.Int64 != b.ID {
+		t.Fatalf("#30 not routed to the batch: %+v", ent)
+	}
+	if ent, _ := svc.GetEntry(ctx, e.RepoID, 40); ent.State != pg.EntryStateQueued {
+		t.Fatalf("#40 exceeds BatchMax: %+v", ent)
+	}
+
+	f.merged[10], f.merged[20], f.merged[30] = true, true, true
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.LandedIds) != 3 || b.Flaky {
+		t.Fatalf("want 3 landed and not flaky: %+v", b)
+	}
+}
+
+// The old build does not contain the joiners, so it must not land once they
+// are members, even if the rebuild fails.
+func TestJoinLate_FailedRebuildDoesNotLandOldBuild(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20)
+	e.JoinWindow = time.Hour
+	if _, err := e.FormAndBuild(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	enqueue(t, e, 30)
+	b := mustLive(t, svc, ctx, e.RepoID)
+	ent, _ := svc.GetEntry(ctx, e.RepoID, 30)
+	if err := svc.JoinBatch(ctx, b, []int64{ent.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.HandlePass(ctx, mustLive(t, svc, ctx, e.RepoID)); err != nil {
+		t.Fatal(err)
+	}
+	if f.target != "main0" {
+		t.Fatalf("landed %s without #30", f.target)
+	}
+}
+
+func TestJoinLate_StaysOut(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		members []int64
+		prepare func(*testing.T, *batch.Engine, *fakeForge, *pg.Batch)
+	}{
+		{"window over", []int64{10, 20}, func(_ *testing.T, e *batch.Engine, _ *fakeForge, _ *pg.Batch) { e.JoinWindow = 1 }},
+		{"batch full", []int64{10, 20}, func(_ *testing.T, e *batch.Engine, _ *fakeForge, _ *pg.Batch) { e.BatchMax = 2 }},
+		{"joiner is a stack top", []int64{10, 20}, func(_ *testing.T, _ *batch.Engine, f *fakeForge, _ *pg.Batch) { stackFor(f, 30) }},
+		{"batch is a stack top", []int64{20}, func(_ *testing.T, _ *batch.Engine, f *fakeForge, _ *pg.Batch) { stackFor(f, 20) }},
+		{"bisecting", []int64{10, 20}, func(t *testing.T, e *batch.Engine, _ *fakeForge, b *pg.Batch) {
+			if err := e.HandleFail(t.Context(), b, "ci", ""); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, svc, ctx := setup(t, tc.members...)
+			e.JoinWindow = time.Hour
+			b, err := e.FormAndBuild(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.prepare(t, e, f, b)
+			enqueue(t, e, 30)
+			before := mustLive(t, svc, ctx, e.RepoID).BranchSha
+			if err := e.JoinLate(ctx, "main"); err != nil {
+				t.Fatal(err)
+			}
+			ent, _ := svc.GetEntry(ctx, e.RepoID, 30)
+			if after := mustLive(t, svc, ctx, e.RepoID).BranchSha; after != before || ent.State != pg.EntryStateQueued {
+				t.Fatalf("batch %v -> %v, #30 %s", before, after, ent.State)
+			}
+		})
 	}
 }

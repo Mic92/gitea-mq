@@ -116,6 +116,16 @@ INSERT INTO batches (repo_id, target_branch, member_ids, current_ids)
 VALUES ($1, $2, $3, $3)
 RETURNING *;
 
+-- name: JoinBatch :one
+-- builds restarts so that joining neither uses up bisection steps nor looks flaky.
+UPDATE batches SET
+    state = 'forming',
+    builds = 0,
+    member_ids = member_ids || @ids::bigint[],
+    current_ids = current_ids || @ids::bigint[]
+WHERE id = @id AND state = 'testing'
+RETURNING *;
+
 -- name: GetBatch :one
 SELECT * FROM batches WHERE id = $1;
 

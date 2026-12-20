@@ -18,19 +18,10 @@ var ErrBatchNotLive = errors.New("batch is no longer live")
 // max <= 0 means "everything currently queued".
 func (s *Service) FormBatch(ctx context.Context, repoID int64, targetBranch string, max int) (*pg.Batch, error) {
 	var batch pg.Batch
-	if max <= 0 {
-		// Postgres LIMIT NULL is awkward through sqlc; a generous cap is
-		// effectively "all".
-		max = 1 << 30
-	}
 	err := s.withTx(ctx, func(q *pg.Queries) error {
-		entries, err := q.TakeQueuedHead(ctx, pg.TakeQueuedHeadParams{
-			RepoID:       repoID,
-			TargetBranch: targetBranch,
-			Limit:        int32(max),
-		})
+		entries, err := queuedHead(ctx, q, repoID, targetBranch, max)
 		if err != nil {
-			return fmt.Errorf("take queued head: %w", err)
+			return err
 		}
 		if len(entries) == 0 {
 			return nil
@@ -59,6 +50,51 @@ func (s *Service) FormBatch(ctx context.Context, repoID int64, targetBranch stri
 		return nil, err
 	}
 	return &batch, nil
+}
+
+// QueuedHead returns the entries FormBatch would take next, without claiming
+// them. max <= 0 means all.
+func (s *Service) QueuedHead(ctx context.Context, repoID int64, targetBranch string, max int) ([]pg.QueueEntry, error) {
+	return queuedHead(ctx, s.queries(), repoID, targetBranch, max)
+}
+
+func queuedHead(ctx context.Context, q *pg.Queries, repoID int64, targetBranch string, max int) ([]pg.QueueEntry, error) {
+	if max <= 0 {
+		// Postgres LIMIT NULL is awkward through sqlc; a generous cap is
+		// effectively "all".
+		max = 1 << 30
+	}
+	entries, err := q.TakeQueuedHead(ctx, pg.TakeQueuedHeadParams{
+		RepoID:       repoID,
+		TargetBranch: targetBranch,
+		Limit:        int32(max),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("take queued head: %w", err)
+	}
+	return entries, nil
+}
+
+// JoinBatch atomically adds queued entries to a testing batch and sends it
+// back to forming: its current build does not contain them and must not land.
+func (s *Service) JoinBatch(ctx context.Context, b *pg.Batch, entryIDs []int64) error {
+	return s.withTx(ctx, func(q *pg.Queries) error {
+		joined, err := q.JoinBatch(ctx, pg.JoinBatchParams{ID: b.ID, Ids: entryIDs})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrBatchNotLive
+		}
+		if err != nil {
+			return fmt.Errorf("join batch: %w", err)
+		}
+		if err := q.SetEntryActiveBatch(ctx, pg.SetEntryActiveBatchParams{
+			ActiveBatchID: pgtype.Int8{Int64: b.ID, Valid: true},
+			Ids:           entryIDs,
+		}); err != nil {
+			return fmt.Errorf("set active batch: %w", err)
+		}
+		*b = joined
+		return nil
+	})
 }
 
 // GetLiveBatch returns the live (forming/testing) batch for a queue, or nil.

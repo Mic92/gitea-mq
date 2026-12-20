@@ -417,6 +417,46 @@ func (q *Queries) GetQueueEntry(ctx context.Context, arg GetQueueEntryParams) (Q
 	return i, err
 }
 
+const joinBatch = `-- name: JoinBatch :one
+UPDATE batches SET
+    state = 'forming',
+    builds = 0,
+    member_ids = member_ids || $1::bigint[],
+    current_ids = current_ids || $1::bigint[]
+WHERE id = $2 AND state = 'testing'
+RETURNING id, repo_id, target_branch, state, member_ids, current_ids, pending, landed_ids, ejected_ids, branch_name, branch_sha, builds, ff_retries, flaky, created_at, testing_started_at
+`
+
+type JoinBatchParams struct {
+	Ids []int64 `json:"ids"`
+	ID  int64   `json:"id"`
+}
+
+// builds restarts so that joining neither uses up bisection steps nor looks flaky.
+func (q *Queries) JoinBatch(ctx context.Context, arg JoinBatchParams) (Batch, error) {
+	row := q.db.QueryRow(ctx, joinBatch, arg.Ids, arg.ID)
+	var i Batch
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.TargetBranch,
+		&i.State,
+		&i.MemberIds,
+		&i.CurrentIds,
+		&i.Pending,
+		&i.LandedIds,
+		&i.EjectedIds,
+		&i.BranchName,
+		&i.BranchSha,
+		&i.Builds,
+		&i.FfRetries,
+		&i.Flaky,
+		&i.CreatedAt,
+		&i.TestingStartedAt,
+	)
+	return i, err
+}
+
 const listActiveEntriesByRepo = `-- name: ListActiveEntriesByRepo :many
 
 SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id, priority, pr_author, pr_title FROM queue_entries
