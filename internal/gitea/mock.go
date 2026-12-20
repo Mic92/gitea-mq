@@ -38,6 +38,7 @@ type MockClient struct {
 	GetBranchProtectionFn       func(ctx context.Context, owner, repo, branch string) (*BranchProtection, error)
 	ListBranchesFn              func(ctx context.Context, owner, repo string) ([]Branch, error)
 	CreateBranchFn              func(ctx context.Context, owner, repo, name, target string) error
+	GetBranchSHAFn              func(ctx context.Context, owner, repo, branch string) (string, error)
 	DeleteBranchFn              func(ctx context.Context, owner, repo, name string) error
 	CompareCommitsFn            func(ctx context.Context, owner, repo, base, head string) (*Compare, error)
 	MergeBranchesFn             func(ctx context.Context, owner, repo, base, head, branchName string) (*MergeResult, error)
@@ -245,6 +246,16 @@ func (m *MockClient) ListBranches(ctx context.Context, owner, repo string) ([]Br
 	}
 
 	return nil, nil
+}
+
+func (m *MockClient) GetBranchSHA(ctx context.Context, owner, repo, branch string) (string, error) {
+	m.record("GetBranchSHA", owner, repo, branch)
+
+	if m.GetBranchSHAFn != nil {
+		return m.GetBranchSHAFn(ctx, owner, repo, branch)
+	}
+
+	return "", nil
 }
 
 func (m *MockClient) CreateBranch(ctx context.Context, owner, repo, name, target string) error {

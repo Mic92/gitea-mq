@@ -32,6 +32,8 @@ type MockForge struct {
 	CreateMergeBranchFn func(ctx context.Context, owner, name, base, headSHA, branch string) (string, bool, error)
 	DeleteBranchFn      func(ctx context.Context, owner, name, branch string) error
 	ListBranchesFn      func(ctx context.Context, owner, name string) ([]string, error)
+	BranchSHAFn         func(ctx context.Context, owner, name, branch string) (string, error)
+	MergeBlockersFn     func(ctx context.Context, owner, name, base string, numbers []int64) (map[int64][]string, error)
 	IsUpToDateFn        func(ctx context.Context, owner, name, base, headSHA string) (bool, error)
 	CancelAutoMergeFn   func(ctx context.Context, owner, name string, number int64) error
 	RemoveLabelFn       func(ctx context.Context, owner, name string, number int64, label string) error
@@ -53,6 +55,7 @@ var (
 	_ StackResolver      = (*MockForge)(nil)
 	_ DependencyResolver = (*MockForge)(nil)
 	_ Labeler            = (*MockForge)(nil)
+	_ MergeBlockerFinder = (*MockForge)(nil)
 )
 
 func (m *MockForge) RemoveLabel(ctx context.Context, owner, name string, number int64, label string) error {
@@ -206,6 +209,22 @@ func (m *MockForge) ListBranches(ctx context.Context, owner, name string) ([]str
 	m.record("ListBranches", owner, name)
 	if m.ListBranchesFn != nil {
 		return m.ListBranchesFn(ctx, owner, name)
+	}
+	return nil, nil
+}
+
+func (m *MockForge) BranchSHA(ctx context.Context, owner, name, branch string) (string, error) {
+	m.record("BranchSHA", owner, name, branch)
+	if m.BranchSHAFn != nil {
+		return m.BranchSHAFn(ctx, owner, name, branch)
+	}
+	return "", nil
+}
+
+func (m *MockForge) MergeBlockers(ctx context.Context, owner, name, base string, numbers []int64) (map[int64][]string, error) {
+	m.record("MergeBlockers", owner, name, base, numbers)
+	if m.MergeBlockersFn != nil {
+		return m.MergeBlockersFn(ctx, owner, name, base, numbers)
 	}
 	return nil, nil
 }

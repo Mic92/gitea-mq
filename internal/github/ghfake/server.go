@@ -37,6 +37,16 @@ type PR struct {
 	AutoMerge bool
 	HTMLURL   string
 	Labels    []string
+	Draft     bool
+
+	// MergeableState feeds REST mergeable_state; Mergeable (GraphQL enum,
+	// default MERGEABLE), ReviewDecision and the thread counts feed the
+	// pullRequest GraphQL query.
+	MergeableState    string
+	Mergeable         string
+	ReviewDecision    string
+	ResolvedThreads   int
+	UnresolvedThreads int
 }
 
 type CheckRun struct {
@@ -102,6 +112,10 @@ type Repo struct {
 	// required_status_checks rule, decoupled from Rulesets so tests can
 	// stub rule evaluation directly.
 	RequiredChecks map[string][]string
+
+	// ThreadResolution[branch] adds a pull_request rule requiring review
+	// threads resolved to /rules/branches/{b}.
+	ThreadResolution map[string]bool
 
 	// ProtectionChecks[branch] feeds classic branch protection; absent
 	// branches answer 404 like unprotected ones.
@@ -438,9 +452,11 @@ func prJSON(owner, name string, p *PR) map[string]any {
 			"ref": p.HeadRef, "sha": p.HeadSHA,
 			"repo": map[string]any{"full_name": owner + "/" + name},
 		},
-		"base":       map[string]any{"ref": p.BaseRef},
-		"auto_merge": am,
-		"labels":     labelsJSON(p.Labels),
+		"base":            map[string]any{"ref": p.BaseRef},
+		"auto_merge":      am,
+		"labels":          labelsJSON(p.Labels),
+		"draft":           p.Draft,
+		"mergeable_state": p.MergeableState,
 	}
 }
 
@@ -1001,23 +1017,28 @@ func (s *Server) hRulesForBranch(w http.ResponseWriter, r *http.Request) {
 	b := r.PathValue("b")
 	s.mu.Lock()
 	checks := rp.RequiredChecks[b]
+	threads := rp.ThreadResolution[b]
 	s.mu.Unlock()
-	if len(checks) == 0 {
-		writeJSON(w, 200, []any{})
-		return
-	}
-	var rc []map[string]any
-	for _, c := range checks {
-		rc = append(rc, map[string]any{"context": c})
-	}
-	writeJSON(w, 200, []any{
-		map[string]any{
+	rules := []any{}
+	if len(checks) > 0 {
+		var rc []map[string]any
+		for _, c := range checks {
+			rc = append(rc, map[string]any{"context": c})
+		}
+		rules = append(rules, map[string]any{
 			"type": "required_status_checks",
 			"parameters": map[string]any{
 				"required_status_checks": rc,
 			},
-		},
-	})
+		})
+	}
+	if threads {
+		rules = append(rules, map[string]any{
+			"type":       "pull_request",
+			"parameters": map[string]any{"required_review_thread_resolution": true},
+		})
+	}
+	writeJSON(w, 200, rules)
 }
 
 func (s *Server) hListRulesets(w http.ResponseWriter, r *http.Request) {
@@ -1091,7 +1112,10 @@ func (s *Server) hUpdateRuleset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, rs)
 }
 
-// --- GraphQL: only disablePullRequestAutoMerge ---
+// --- GraphQL: disablePullRequestAutoMerge and the pullRequest merge state ---
+
+// threadPage is the GraphQL page size of reviewThreads.
+const threadPage = 100
 
 func (s *Server) hGraphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -1099,6 +1123,10 @@ func (s *Server) hGraphQL(w http.ResponseWriter, r *http.Request) {
 		Variables map[string]any `json:"variables"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	if strings.Contains(body.Query, "pullRequest(number:") {
+		s.gqlPullRequest(w, body.Variables)
+		return
+	}
 	if !strings.Contains(body.Query, "disablePullRequestAutoMerge") {
 		writeJSON(w, 200, map[string]any{"errors": []any{map[string]any{"message": "ghfake: unsupported query"}}})
 		return
@@ -1125,6 +1153,53 @@ func (s *Server) hGraphQL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": map[string]any{
 		"disablePullRequestAutoMerge": map[string]any{"clientMutationId": nil},
 	}})
+}
+
+// gqlPullRequest answers the merge-state query, paging review threads (resolved
+// first) threadPage at a time with the offset as cursor.
+func (s *Server) gqlPullRequest(w http.ResponseWriter, vars map[string]any) {
+	owner, _ := vars["owner"].(string)
+	name, _ := vars["name"].(string)
+	number, _ := vars["number"].(float64)
+	after := 0
+	if c, ok := vars["after"].(string); ok && c != "" {
+		after, _ = strconv.Atoi(c)
+	}
+	s.mu.Lock()
+	var p *PR
+	if rp := s.repos[owner+"/"+name]; rp != nil {
+		p = rp.PRs[int64(number)]
+	}
+	if p == nil {
+		s.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"errors": []any{map[string]any{"message": "Could not resolve to a PullRequest"}}})
+		return
+	}
+	total := p.ResolvedThreads + p.UnresolvedThreads
+	end := min(after+threadPage, total)
+	nodes := []any{}
+	for i := after; i < end; i++ {
+		nodes = append(nodes, map[string]any{"isResolved": i < p.ResolvedThreads})
+	}
+	mergeable := p.Mergeable
+	if mergeable == "" {
+		mergeable = "MERGEABLE"
+	}
+	var decision any
+	if p.ReviewDecision != "" {
+		decision = p.ReviewDecision
+	}
+	pr := map[string]any{
+		"isDraft":        p.Draft,
+		"mergeable":      mergeable,
+		"reviewDecision": decision,
+		"reviewThreads": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": end < total, "endCursor": strconv.Itoa(end)},
+			"nodes":    nodes,
+		},
+	}
+	s.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
 }
 
 func (s *Server) hIssueEvents(w http.ResponseWriter, r *http.Request) {

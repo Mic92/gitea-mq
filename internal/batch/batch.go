@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,9 +61,14 @@ type Engine struct {
 	MergedPollAttempts int
 
 	// StackMergedPoll controls the wait after a stack merge, which GitHub
-	// finishes in the background. Defaults: 1s × (30 + 3 per member).
+	// finishes in the background. Defaults: 1s × (60 + 5 per member).
 	StackMergedPollInterval time.Duration
 	StackMergedPollAttempts int
+
+	// LandedPoll controls how long a fast-forward is confirmed on the target
+	// branch before the batch counts as landed. Defaults: 1s × 15.
+	LandedPollInterval time.Duration
+	LandedPollAttempts int
 
 	// Advance is called whenever a batch finishes so the next root can be
 	// formed without waiting for the poll tick. Optional.
@@ -82,8 +88,12 @@ type landedStack struct {
 
 const (
 	// GitHub merges a stack member by member: 40 members took about 90s.
-	stackMergedBaseAttempts      = 30
-	stackMergedAttemptsPerMember = 3
+	// The wait is a deadline for verification, so it leaves ample headroom.
+	stackMergedBaseAttempts      = 60
+	stackMergedAttemptsPerMember = 5
+
+	// A fast-forward is synchronous; the poll only covers read-after-write lag.
+	landedPollAttempts = 15
 
 	// After this long an unfinished stack merge has most likely failed, so
 	// the PR may be enqueued again.
@@ -215,6 +225,20 @@ func (e *Engine) Build(ctx context.Context, b *pg.Batch) error {
 	if err != nil {
 		return fmt.Errorf("resolve stacks: %w", err)
 	}
+	if len(entries) == 1 {
+		members, err := e.stackMembers(ctx, &entries[0])
+		if err != nil {
+			return fmt.Errorf("resolve stacks: %w", err)
+		}
+		blocked, err := e.ejectBlockedStack(ctx, b, &entries[0], members)
+		if err != nil {
+			return fmt.Errorf("check stack mergeability: %w", err)
+		}
+		if blocked {
+			b.CurrentIds = nil
+			return e.next(ctx, b)
+		}
+	}
 
 	heads := make([]string, len(entries))
 	for i := range entries {
@@ -291,21 +315,56 @@ func (e *Engine) Build(ctx context.Context, b *pg.Batch) error {
 // members. A lone bottom PR targets the branch itself, so the forge marks it
 // merged after a fast-forward.
 func (e *Engine) isStackTop(ctx context.Context, ent *pg.QueueEntry) (bool, error) {
+	members, err := e.stackMembers(ctx, ent)
+	return len(members) >= 2, err
+}
+
+// stackMembers returns the unmerged members of ent's stack up to and
+// including ent, bottom first, or none when ent is not in a stack.
+func (e *Engine) stackMembers(ctx context.Context, ent *pg.QueueEntry) ([]forge.StackPR, error) {
 	stack, err := forge.ResolveStack(ctx, e.Forge, e.Owner, e.Repo, ent.PrNumber)
 	if err != nil || stack == nil {
-		return false, err
+		return nil, err
 	}
 	members, ok := stack.MembersUpTo(ent.PrNumber)
 	if !ok {
+		return nil, nil
+	}
+	return slices.DeleteFunc(slices.Clone(members), func(m forge.StackPR) bool { return m.Merged }), nil
+}
+
+// ejectBlockedStack ejects a stack top when the forge says a member cannot
+// merge (unresolved threads, conflicts, missing review), so neither a CI run
+// nor a doomed stack merge is spent on it. members are its unmerged members;
+// fewer than two means ent lands by fast-forward and is not checked.
+func (e *Engine) ejectBlockedStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry, members []forge.StackPR) (bool, error) {
+	if len(members) < 2 {
 		return false, nil
 	}
-	unmerged := 0
+	blockers, err := forge.MergeBlockers(ctx, e.Forge, e.Owner, e.Repo, b.TargetBranch, stackNumbers(members))
+	if err != nil || len(blockers) == 0 {
+		return false, err
+	}
+	var list strings.Builder
 	for _, m := range members {
-		if !m.Merged {
-			unmerged++
+		if bs := blockers[m.Number]; len(bs) > 0 {
+			fmt.Fprintf(&list, "- #%d: %s\n", m.Number, strings.Join(bs, "; "))
 		}
 	}
-	return unmerged >= 2, nil
+	slog.Warn("batch stack not mergeable", "batch", b.ID, "pr", ent.PrNumber,
+		"members", stackNumbers(members), "blockers", blockers)
+	e.eject(ctx, b, ent, metrics.ReasonNotMergeable, pg.CheckStateFailure, "A stack member cannot be merged",
+		"❌ Removed from merge queue: this stack cannot be merged into `"+b.TargetBranch+"` yet:\n\n"+list.String()+
+			"\nFix these, then re-schedule.")
+	return true, nil
+}
+
+func stackNumbers(members []forge.StackPR) []int64 {
+	out := make([]int64, len(members))
+	for i, m := range members {
+		out[i] = m.Number
+	}
+	return out
 }
 
 // deferStackTops keeps stack tops out of shared batches, since a stack lands
@@ -428,6 +487,20 @@ func (e *Engine) HandlePass(ctx context.Context, b *pg.Batch) error {
 		}
 		return e.next(ctx, b)
 	}
+	tip, visible, err := e.awaitTarget(ctx, b.TargetBranch, sha)
+	if err != nil {
+		// Unknown outcome: keep the batch; the next check event lands it again.
+		return fmt.Errorf("confirm %s landed on %s: %w", sha, b.TargetBranch, err)
+	}
+	if !visible {
+		slog.Error("batch landing not verified", "batch", b.ID, "branch", b.TargetBranch,
+			"sha", sha, "tip", tip, "prs", prNumbers(entries))
+		e.ejectCurrent(ctx, b, metrics.ReasonNotLanded, pg.CheckStateError, "Landing not visible on "+b.TargetBranch,
+			fmt.Sprintf("❌ Removed from merge queue: the forge accepted the fast-forward of `%s` to the tested commit `%s`, "+
+				"but `%s` is at `%s`, which does not contain it. This PR did not land; re-schedule it once `%s` accepts pushes again.",
+				b.TargetBranch, sha, b.TargetBranch, tip, b.TargetBranch))
+		return e.next(ctx, b)
+	}
 	b.FfRetries = 0
 
 	// Persist before the best-effort forge work: the target already moved.
@@ -461,6 +534,42 @@ func (e *Engine) HandlePass(ctx context.Context, b *pg.Batch) error {
 	return e.finish(ctx, b, build)
 }
 
+// awaitTarget polls branch until it contains sha (it may already have moved
+// past it). It returns the last tip seen; err is set only when the last read
+// failed, i.e. the outcome is unknown.
+func (e *Engine) awaitTarget(ctx context.Context, branch, sha string) (tip string, landed bool, err error) {
+	interval := cmp.Or(e.LandedPollInterval, time.Second)
+	for i := range cmp.Or(e.LandedPollAttempts, landedPollAttempts) {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return tip, false, ctx.Err()
+			case <-time.After(interval):
+			}
+		}
+		tip, err = e.Forge.BranchSHA(ctx, e.Owner, e.Repo, branch)
+		if err != nil {
+			continue
+		}
+		if tip == sha {
+			return tip, true, nil
+		}
+		var contains bool
+		if contains, err = e.Forge.IsUpToDate(ctx, e.Owner, e.Repo, sha, tip); err == nil && contains {
+			return tip, true, nil
+		}
+	}
+	return tip, false, err
+}
+
+func prNumbers(entries []pg.QueueEntry) []int64 {
+	out := make([]int64, len(entries))
+	for i := range entries {
+		out[i] = entries[i].PrNumber
+	}
+	return out
+}
+
 // retryMoved counts a landing that found the target moved. It reports
 // whether to rebuild; once retries run out the current members are ejected.
 func (e *Engine) retryMoved(ctx context.Context, b *pg.Batch, when string) bool {
@@ -491,6 +600,19 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 		}
 		return e.next(ctx, b)
 	}
+	// Threads or reviews can change while the stack sits in CI.
+	members, err := e.stackMembers(ctx, ent)
+	if err != nil {
+		return fmt.Errorf("resolve stack of PR #%d: %w", ent.PrNumber, err)
+	}
+	blocked, err := e.ejectBlockedStack(ctx, b, ent, members)
+	if err != nil {
+		return fmt.Errorf("check stack mergeability: %w", err)
+	}
+	if blocked {
+		b.CurrentIds = nil
+		return e.next(ctx, b)
+	}
 
 	statusHeads, err := e.landedStatusHeads(ctx, []pg.QueueEntry{*ent})
 	if err != nil {
@@ -515,6 +637,22 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 		b.CurrentIds = nil
 		return e.next(ctx, b)
 	}
+	// The forge merges in the background and can still refuse a member, so
+	// the stack counts as landed only once every member reads as merged. The
+	// wait also keeps the next batch from racing the merge on the target.
+	open, waited, err := e.awaitStackMerged(ctx, members)
+	if err != nil {
+		return fmt.Errorf("await stack merge of PR #%d: %w", ent.PrNumber, err)
+	}
+	if len(open) > 0 {
+		setAll(forge.MQStatus{State: pg.CheckStateError, Description: "Stack merge did not complete"})
+		slog.Error("batch stack merge not verified", "batch", b.ID, "pr", ent.PrNumber,
+			"open", stackNumbers(open), "waited", waited)
+		e.eject(ctx, b, ent, metrics.ReasonNotLanded, pg.CheckStateError, "Stack merge did not complete",
+			e.stackNotMergedComment(ctx, b.TargetBranch, members, open, waited))
+		b.CurrentIds = nil
+		return e.next(ctx, b)
+	}
 	b.FfRetries = 0
 	e.rememberLanded(ent.PrNumber, ent.PrHeadSha)
 
@@ -525,16 +663,76 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 	if err := e.Queue.SaveBatch(ctx, b, slices.Concat(landed, b.EjectedIds)...); err != nil {
 		return err
 	}
-	slog.Info("batch landed", "batch", b.ID, "sha", b.BranchSha.String, "prs", 1, "via", "stack merge", "pr", ent.PrNumber)
+	slog.Info("batch landed", "batch", b.ID, "sha", b.BranchSha.String, "prs", 1, "via", "stack merge",
+		"pr", ent.PrNumber, "members", stackNumbers(members))
 	metrics.Dequeued(e.Forge.Kind(), e.Owner, e.Repo, ent, metrics.ReasonMerged)
-
-	// The next batch would race GitHub's merge on the target, so wait for it;
-	// unlike ensureMergedOrClose, never close, which would race it too.
-	attempts := cmp.Or(e.StackMergedPollAttempts, stackMergedBaseAttempts+stackMergedAttemptsPerMember*len(statusHeads))
-	if !e.waitMerged(ctx, ent.PrNumber, cmp.Or(e.StackMergedPollInterval, time.Second), attempts) {
-		slog.Warn("stack merge not reported by forge yet", "batch", b.ID, "pr", ent.PrNumber)
-	}
 	return e.finish(ctx, b, build)
+}
+
+// awaitStackMerged polls until every member reads as merged and returns the
+// members still open when the wait runs out, and how long it waited.
+func (e *Engine) awaitStackMerged(ctx context.Context, members []forge.StackPR) ([]forge.StackPR, time.Duration, error) {
+	interval := cmp.Or(e.StackMergedPollInterval, time.Second)
+	attempts := cmp.Or(e.StackMergedPollAttempts, stackMergedBaseAttempts+stackMergedAttemptsPerMember*len(members))
+	start := time.Now()
+	open := members
+	for i := range attempts {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return open, time.Since(start), ctx.Err()
+			case <-time.After(interval):
+			}
+		}
+		open = slices.DeleteFunc(slices.Clone(open), func(m forge.StackPR) bool {
+			pr, err := e.Forge.GetPR(ctx, e.Owner, e.Repo, m.Number)
+			return err == nil && pr != nil && pr.Merged
+		})
+		if len(open) == 0 {
+			return nil, time.Since(start), nil
+		}
+	}
+	return open, time.Since(start), nil
+}
+
+// stackNotMergedComment names every member still open after a stack merge,
+// with the forge's mergeable state and blockers, and the members that merged.
+func (e *Engine) stackNotMergedComment(ctx context.Context, base string, members, open []forge.StackPR, waited time.Duration) string {
+	blockers, err := forge.MergeBlockers(ctx, e.Forge, e.Owner, e.Repo, base, stackNumbers(open))
+	if err != nil {
+		slog.Warn("diagnose stack merge: merge blockers", "error", err)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "❌ Removed from merge queue: the forge accepted the stack merge, but after %s these PRs are still not merged:\n\n",
+		waited.Round(time.Second))
+	for _, m := range open {
+		fmt.Fprintf(&b, "- #%d", m.Number)
+		var why []string
+		pr, err := e.Forge.GetPR(ctx, e.Owner, e.Repo, m.Number)
+		switch {
+		case err != nil:
+			why = append(why, fmt.Sprintf("state unknown (%v)", err))
+		case pr != nil && pr.MergeableState != "":
+			why = append(why, fmt.Sprintf("mergeable state `%s`", pr.MergeableState))
+		}
+		why = append(why, blockers[m.Number]...)
+		if len(why) > 0 {
+			b.WriteString(": " + strings.Join(why, "; "))
+		}
+		b.WriteString("\n")
+	}
+	var merged []string
+	for _, m := range members {
+		if !slices.ContainsFunc(open, func(o forge.StackPR) bool { return o.Number == m.Number }) {
+			merged = append(merged, fmt.Sprintf("#%d", m.Number))
+		}
+	}
+	if len(merged) == 0 {
+		merged = []string{"none"}
+	}
+	fmt.Fprintf(&b, "\nMerged: %s.\n\nFix what blocks them (review threads, reviews, required checks), then re-schedule.",
+		strings.Join(merged, ", "))
+	return b.String()
 }
 
 // HandleFail bisects: split current, push the second half, rebuild the first.
@@ -785,6 +983,7 @@ func (e *Engine) eject(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry, rea
 	// The next SaveBatch deletes EjectedIds from the queue.
 	b.EjectedIds = append(b.EjectedIds, ent.ID)
 	metrics.Dequeued(e.Forge.Kind(), e.Owner, e.Repo, ent, reason)
+	slog.Warn("batch member ejected", "batch", b.ID, "pr", ent.PrNumber, "reason", reason, "status", statusDesc)
 }
 
 func (e *Engine) ejectCurrent(ctx context.Context, b *pg.Batch, reason metrics.Reason, state pg.CheckState, statusDesc, comment string) {

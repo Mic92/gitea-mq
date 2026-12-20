@@ -118,6 +118,25 @@ Trade-offs and prerequisites:
   gitea-mq closes it with a "Merged as `<sha>`" comment. A stack is never
   closed this way.
 
+Landings are verified, never assumed:
+
+- After a fast-forward, gitea-mq reads the target branch back (up to ~15s) and
+  counts the batch as landed only once the target contains the tested SHA. If
+  the forge accepted the update but the branch never moved, every PR in the
+  batch is removed with a comment naming the tested SHA and the actual tip,
+  and the queue moves on. If the branch cannot be read at all, the batch is
+  kept and the landing retried on the next check event.
+- Before a GitHub stack is built for CI, and again right before its stack
+  merge, gitea-mq asks GitHub whether every member can merge: drafts, merge
+  conflicts, requested changes or a missing approval, and unresolved review
+  threads where the target requires them resolved. A blocked stack is removed
+  with a comment listing each member's blocker, so no CI run or doomed merge is
+  spent on it.
+- GitHub's stack merge answers `202` and runs in the background, where it can
+  still fail. gitea-mq waits (60s plus 5s per member) until every member reads
+  as merged; members still open are reported with their `mergeable_state` and
+  blockers, the stack is removed from the queue, and the queue moves on.
+
 ## Draft PRs
 
 Draft PRs (including Gitea `WIP:` titles) are not queued until marked ready.
@@ -301,7 +320,7 @@ batch gauges additionally carry the target `branch`.
 | `gitea_mq_queue_oldest_entry_timestamp_seconds{branch}` | gauge | Enqueue time of the oldest entry (only while the branch queue is non-empty) |
 | `gitea_mq_live_batches{branch,state}` | gauge | Live batches per target branch and `forming`/`testing` state |
 | `gitea_mq_prs_enqueued_total` | counter | PRs added to the queue |
-| `gitea_mq_prs_dequeued_total{reason}` | counter | PRs that left the queue: `merged`, `closed`, `retargeted`, `pushed`, `cancelled`, `draft`, `blocked`, `check_failed`, `timeout`, `success_timeout`, `conflict`, `error` |
+| `gitea_mq_prs_dequeued_total{reason}` | counter | PRs that left the queue: `merged`, `closed`, `retargeted`, `pushed`, `cancelled`, `draft`, `blocked`, `check_failed`, `timeout`, `success_timeout`, `conflict`, `error`, `not_landed` (the forge accepted a landing that never showed up), `not_mergeable` (a stack member was blocked before its merge) |
 | `gitea_mq_merged_pr_queue_duration_seconds` | histogram | Enqueue-to-merge time for merged PRs |
 | `gitea_mq_batch_builds_total` | counter | Batch branches built, including bisection rebuilds |
 
@@ -320,6 +339,12 @@ Example alert for a stuck queue:
 
 ```promql
 time() - gitea_mq_queue_oldest_entry_timestamp_seconds > 4 * 3600
+```
+
+Example alert for a landing the forge silently dropped:
+
+```promql
+increase(gitea_mq_prs_dequeued_total{reason="not_landed"}[1h]) > 0
 ```
 
 ## Container

@@ -232,6 +232,10 @@ type Client interface {
 	// GET /repos/{owner}/{repo}/branches
 	ListBranches(ctx context.Context, owner, repo string) ([]Branch, error)
 
+	// GetBranchSHA returns the commit a branch points at.
+	// GET /repos/{owner}/{repo}/branches/{branch}
+	GetBranchSHA(ctx context.Context, owner, repo, branch string) (string, error)
+
 	// CreateBranch creates a new branch from a target ref.
 	// POST /repos/{owner}/{repo}/branches
 	CreateBranch(ctx context.Context, owner, repo, name, target string) error

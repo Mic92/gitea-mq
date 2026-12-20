@@ -350,3 +350,63 @@ func TestForge_MergeLabelAdder(t *testing.T) {
 		}
 	}
 }
+
+func TestForge_BranchSHAAndMergeableState(t *testing.T) {
+	srv, f := newTestForge(t)
+	srv.Repo("org", "app").Refs["main"] = "tip1"
+	srv.AddPR("org", "app", ghfake.PR{Number: 1, HeadSHA: "sha1", BaseRef: "main", MergeableState: "blocked"})
+	ctx := context.Background()
+
+	if sha, err := f.BranchSHA(ctx, "org", "app", "main"); err != nil || sha != "tip1" {
+		t.Fatalf("BranchSHA = %q, %v", sha, err)
+	}
+	if _, err := f.BranchSHA(ctx, "org", "app", "gone"); err == nil {
+		t.Fatal("BranchSHA of a missing branch must fail")
+	}
+	pr, err := f.GetPR(ctx, "org", "app", 1)
+	if err != nil || pr.MergeableState != "blocked" {
+		t.Fatalf("GetPR = %+v, %v", pr, err)
+	}
+}
+
+// The blockers mirror why a stack merge failed in production: unresolved
+// threads count only where the base's rules require them resolved.
+func TestForge_MergeBlockers(t *testing.T) {
+	srv, f := newTestForge(t)
+	repo := srv.Repo("org", "app")
+	repo.ThreadResolution = map[string]bool{"main": true}
+	// 150 threads spans two GraphQL pages.
+	srv.AddPR("org", "app", ghfake.PR{Number: 1, BaseRef: "main", ResolvedThreads: 60, UnresolvedThreads: 90})
+	srv.AddPR("org", "app", ghfake.PR{Number: 2, BaseRef: "main", Draft: true, Mergeable: "CONFLICTING", ReviewDecision: "CHANGES_REQUESTED"})
+	srv.AddPR("org", "app", ghfake.PR{Number: 3, BaseRef: "main", ResolvedThreads: 4, ReviewDecision: "APPROVED"})
+	srv.AddPR("org", "app", ghfake.PR{Number: 4, BaseRef: "main", UnresolvedThreads: 1, ReviewDecision: "REVIEW_REQUIRED"})
+	mb, ok := f.(forge.MergeBlockerFinder)
+	if !ok {
+		t.Fatal("github forge does not report merge blockers")
+	}
+	ctx := context.Background()
+
+	got, err := mb.MergeBlockers(ctx, "org", "app", "main", []int64{1, 2, 3, 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64][]string{
+		1: {"90 unresolved review threads"},
+		2: {"is a draft", "has merge conflicts", "has changes requested"},
+		4: {"needs an approving review", "1 unresolved review thread"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("blockers = %v, want %v", got, want)
+	}
+	for n, w := range want {
+		if !slices.Equal(got[n], w) {
+			t.Fatalf("PR #%d blockers = %q, want %q", n, got[n], w)
+		}
+	}
+
+	// Without the rule, open threads do not block.
+	got, err = mb.MergeBlockers(ctx, "org", "app", "release", []int64{1})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("blockers without thread rule = %v, %v", got, err)
+	}
+}

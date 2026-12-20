@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	_ forge.Forge         = (*githubForge)(nil)
-	_ forge.StackResolver = (*githubForge)(nil)
+	_ forge.Forge              = (*githubForge)(nil)
+	_ forge.StackResolver      = (*githubForge)(nil)
+	_ forge.MergeBlockerFinder = (*githubForge)(nil)
 )
 
 type githubForge struct {
@@ -68,6 +69,7 @@ func toForgePR(p *gh.PullRequest) forge.PR {
 		HTMLURL:          p.GetHTMLURL(),
 		AutoMergeEnabled: p.GetAutoMerge() != nil,
 		Draft:            p.GetDraft(),
+		MergeableState:   p.GetMergeableState(),
 	}
 }
 
@@ -380,6 +382,18 @@ func (f *githubForge) DeleteBranch(ctx context.Context, owner, name, branch stri
 	return err
 }
 
+func (f *githubForge) BranchSHA(ctx context.Context, owner, name, branch string) (string, error) {
+	c, err := f.app.ClientForRepo(owner, name)
+	if err != nil {
+		return "", err
+	}
+	ref, _, err := c.Git.GetRef(ctx, owner, name, "heads/"+branch)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", branch, err)
+	}
+	return ref.GetObject().GetSHA(), nil
+}
+
 func (f *githubForge) ListBranches(ctx context.Context, owner, name string) ([]string, error) {
 	c, err := f.app.ClientForRepo(owner, name)
 	if err != nil {
@@ -407,12 +421,32 @@ func (f *githubForge) CancelAutoMerge(ctx context.Context, owner, name string, n
 	if err != nil {
 		return err
 	}
+	err = f.graphql(ctx, c, disableAutoMergeMutation, map[string]any{"id": pr.GetNodeID()}, nil)
+	var gqlErr *graphqlError
+	// Already disabled is success for the queue's purposes.
+	if errors.As(err, &gqlErr) && strings.Contains(strings.ToLower(gqlErr.Message), "not enabled") {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("disablePullRequestAutoMerge: %w", err)
+	}
+	return nil
+}
 
-	payload, _ := json.Marshal(map[string]any{
-		"query":     disableAutoMergeMutation,
-		"variables": map[string]any{"id": pr.GetNodeID()},
-	})
-	req, err := http.NewRequestWithContext(ctx, "POST", f.app.graphqlURL(), bytes.NewReader(payload))
+// graphqlError is the first error a GraphQL response reported.
+type graphqlError struct{ Message string }
+
+func (e *graphqlError) Error() string { return e.Message }
+
+// graphql posts query with vars and decodes the response's data into out
+// (nil discards it). GraphQL reports errors in a 200 body: they come back as
+// *graphqlError.
+func (f *githubForge) graphql(ctx context.Context, c *gh.Client, query string, vars map[string]any, out any) error {
+	payload, err := json.Marshal(map[string]any{"query": query, "variables": vars})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.app.graphqlURL(), bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -425,20 +459,141 @@ func (f *githubForge) CancelAutoMerge(ctx context.Context, owner, name string, n
 	defer func() { _ = resp.Body.Close() }()
 
 	var body struct {
+		Data   json.RawMessage            `json:"data"`
 		Errors []struct{ Message string } `json:"errors"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return fmt.Errorf("decode graphql response: %w", err)
+		return fmt.Errorf("decode graphql response (HTTP %d): %w", resp.StatusCode, err)
 	}
 	if len(body.Errors) > 0 {
-		msg := body.Errors[0].Message
-		// Already disabled is success for the queue's purposes.
-		if strings.Contains(strings.ToLower(msg), "not enabled") {
-			return nil
-		}
-		return fmt.Errorf("disablePullRequestAutoMerge: %s", msg)
+		return &graphqlError{Message: body.Errors[0].Message}
 	}
-	return nil
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(body.Data, out)
+}
+
+const prMergeStateQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){isDraft mergeable reviewDecision reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}`
+
+type prMergeState struct {
+	draft      bool
+	mergeable  string // MERGEABLE, CONFLICTING, UNKNOWN
+	decision   string // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, ""
+	unresolved int
+}
+
+func (f *githubForge) prMergeState(ctx context.Context, c *gh.Client, owner, name string, number int64) (prMergeState, error) {
+	var st prMergeState
+	vars := map[string]any{"owner": owner, "name": name, "number": number, "after": nil}
+	for {
+		var data struct {
+			Repository struct {
+				PullRequest struct {
+					IsDraft        bool    `json:"isDraft"`
+					Mergeable      string  `json:"mergeable"`
+					ReviewDecision *string `json:"reviewDecision"`
+					ReviewThreads  struct {
+						PageInfo struct {
+							HasNextPage bool   `json:"hasNextPage"`
+							EndCursor   string `json:"endCursor"`
+						} `json:"pageInfo"`
+						Nodes []struct {
+							IsResolved bool `json:"isResolved"`
+						} `json:"nodes"`
+					} `json:"reviewThreads"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		}
+		if err := f.graphql(ctx, c, prMergeStateQuery, vars, &data); err != nil {
+			return st, fmt.Errorf("merge state of PR #%d: %w", number, err)
+		}
+		pr := data.Repository.PullRequest
+		st.draft, st.mergeable = pr.IsDraft, pr.Mergeable
+		if pr.ReviewDecision != nil {
+			st.decision = *pr.ReviewDecision
+		}
+		for _, t := range pr.ReviewThreads.Nodes {
+			if !t.IsResolved {
+				st.unresolved++
+			}
+		}
+		if !pr.ReviewThreads.PageInfo.HasNextPage {
+			return st, nil
+		}
+		vars["after"] = pr.ReviewThreads.PageInfo.EndCursor
+	}
+}
+
+// requiresThreadResolution reports whether a ruleset or classic protection
+// on base requires review threads resolved before merging.
+func requiresThreadResolution(ctx context.Context, c *gh.Client, owner, name, base string) (bool, error) {
+	rules, _, err := c.Repositories.GetRulesForBranch(ctx, owner, name, base, nil)
+	if err != nil {
+		return false, fmt.Errorf("get rules for %s: %w", base, err)
+	}
+	for _, r := range rules.PullRequest {
+		if r.Parameters.RequiredReviewThreadResolution {
+			return true, nil
+		}
+	}
+	p, resp, err := c.Repositories.GetBranchProtection(ctx, owner, name, base)
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		return false, fmt.Errorf("get branch protection of %s: %w", base, err)
+	}
+	return p.RequiredConversationResolution != nil && p.RequiredConversationResolution.Enabled, nil
+}
+
+// MergeBlockers reports what makes GitHub refuse to merge each PR into base:
+// a draft, conflicts, requested changes or a missing approval, and unresolved
+// review threads where base requires them resolved. Required checks are left
+// out, since the gitea-mq check itself is pending until the queue lands.
+func (f *githubForge) MergeBlockers(ctx context.Context, owner, name, base string, numbers []int64) (map[int64][]string, error) {
+	c, err := f.app.ClientForRepo(owner, name)
+	if err != nil {
+		return nil, err
+	}
+	threads, err := requiresThreadResolution(ctx, c, owner, name, base)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64][]string{}
+	for _, n := range numbers {
+		st, err := f.prMergeState(ctx, c, owner, name, n)
+		if err != nil {
+			return nil, err
+		}
+		var bs []string
+		if st.draft {
+			bs = append(bs, "is a draft")
+		}
+		if st.mergeable == "CONFLICTING" {
+			bs = append(bs, "has merge conflicts")
+		}
+		switch st.decision {
+		case "CHANGES_REQUESTED":
+			bs = append(bs, "has changes requested")
+		case "REVIEW_REQUIRED":
+			bs = append(bs, "needs an approving review")
+		}
+		if threads && st.unresolved > 0 {
+			bs = append(bs, fmt.Sprintf("%d unresolved review thread%s", st.unresolved, plural(st.unresolved)))
+		}
+		if len(bs) > 0 {
+			out[n] = bs
+		}
+	}
+	return out, nil
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 func (f *githubForge) RemoveLabel(ctx context.Context, owner, name string, number int64, label string) error {

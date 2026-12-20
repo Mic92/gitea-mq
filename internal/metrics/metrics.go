@@ -36,6 +36,12 @@ const (
 	ReasonSuccessTimeout Reason = "success_timeout"
 	ReasonConflict       Reason = "conflict"
 	ReasonError          Reason = "error"
+	// ReasonNotLanded: the forge accepted the landing (fast-forward or stack
+	// merge) but the target never showed it within the bounded wait.
+	ReasonNotLanded Reason = "not_landed"
+	// ReasonNotMergeable: a stack member was blocked (unresolved threads,
+	// conflicts, missing review, draft) before its merge was attempted.
+	ReasonNotMergeable Reason = "not_mergeable"
 )
 
 var repoLabels = []string{"forge", "owner", "repo"}

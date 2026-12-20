@@ -270,6 +270,10 @@ func (f *giteaForge) DeleteBranch(ctx context.Context, owner, name, branch strin
 	return f.client.DeleteBranch(ctx, owner, name, branch)
 }
 
+func (f *giteaForge) BranchSHA(ctx context.Context, owner, name, branch string) (string, error) {
+	return f.client.GetBranchSHA(ctx, owner, name, branch)
+}
+
 func (f *giteaForge) ListBranches(ctx context.Context, owner, name string) ([]string, error) {
 	bs, err := f.client.ListBranches(ctx, owner, name)
 	if err != nil {

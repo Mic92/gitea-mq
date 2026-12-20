@@ -126,6 +126,10 @@ type PR struct {
 	AutoMergeEnabled bool
 	Labels           []string
 	Draft            bool
+	// MergeableState is the forge's own verdict on whether the PR can merge
+	// now (GitHub's mergeable_state: "clean", "blocked", "dirty", ...); empty
+	// when the forge does not report one.
+	MergeableState string
 }
 
 // HasLabel reports whether the PR carries the given label (case-insensitive,
@@ -179,6 +183,23 @@ func ResolveStack(ctx context.Context, f Forge, owner, name string, number int64
 		return nil, nil
 	}
 	return sr.ResolveStack(ctx, owner, name, number)
+}
+
+// MergeBlockerFinder is optionally implemented by forges that can say why a
+// PR cannot merge into base right now (GitHub). It returns short reasons per
+// PR number, e.g. "2 unresolved review threads"; a mergeable PR has none. The
+// gitea-mq status itself is never a blocker: it is pending by design.
+type MergeBlockerFinder interface {
+	MergeBlockers(ctx context.Context, owner, name, base string, numbers []int64) (map[int64][]string, error)
+}
+
+// MergeBlockers returns none for forges that cannot tell.
+func MergeBlockers(ctx context.Context, f Forge, owner, name, base string, numbers []int64) (map[int64][]string, error) {
+	mb, ok := f.(MergeBlockerFinder)
+	if !ok || len(numbers) == 0 {
+		return nil, nil
+	}
+	return mb.MergeBlockers(ctx, owner, name, base, numbers)
 }
 
 // CancelMergeIntent withdraws whatever signal put the PR into the queue:
@@ -267,6 +288,8 @@ type Forge interface {
 	CreateMergeBranch(ctx context.Context, owner, name, base, headSHA, branch string) (sha string, conflict bool, err error)
 	DeleteBranch(ctx context.Context, owner, name, branch string) error
 	ListBranches(ctx context.Context, owner, name string) ([]string, error)
+	// BranchSHA returns the commit branch points at, read from the forge.
+	BranchSHA(ctx context.Context, owner, name, branch string) (string, error)
 	// IsUpToDate reports whether headSHA already contains the tip of base
 	// (i.e. merging base into head would be a no-op).
 	IsUpToDate(ctx context.Context, owner, name, base, headSHA string) (bool, error)

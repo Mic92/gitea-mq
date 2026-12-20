@@ -59,6 +59,9 @@ func newFakeForge() *fakeForge {
 	f.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
 		return &forge.PR{Number: n, Merged: f.merged[n], State: "open"}, nil
 	}
+	f.BranchSHAFn = func(context.Context, string, string, string) (string, error) {
+		return f.target, nil
+	}
 	return f
 }
 
@@ -611,7 +614,7 @@ func isMQSuccess(sha string) func(forge.MockCall) bool {
 func TestHandlePass_StackEntryLandsViaMergePR(t *testing.T) {
 	e, f, svc, ctx := setup(t, 10)
 	stackFor(f, 10)
-	f.merged[10] = true
+	f.merged[8], f.merged[9], f.merged[10] = true, true, true
 	e.StackMergedPollInterval, e.StackMergedPollAttempts = 1, 1
 
 	b, err := e.FormAndBuild(ctx, "main")
@@ -657,7 +660,7 @@ func TestHandlePass_StackEntryLandsViaMergePR(t *testing.T) {
 func TestFormAndBuild_StackEntryIsNotBatched(t *testing.T) {
 	e, f, svc, ctx := setup(t, 10, 20, 30)
 	stackFor(f, 20)
-	for _, n := range []int64{10, 20, 30} {
+	for _, n := range []int64{10, 18, 19, 20, 30} {
 		f.merged[n] = true
 	}
 	e.StackMergedPollInterval, e.StackMergedPollAttempts = 1, 1

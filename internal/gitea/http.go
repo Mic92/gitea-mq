@@ -369,6 +369,27 @@ func (c *HTTPClient) ListBranches(ctx context.Context, owner, repo string) ([]Br
 		fmt.Sprintf("list branches for %s/%s", owner, repo))
 }
 
+// GetBranchSHA returns the commit a branch points at.
+// GET /repos/{owner}/{repo}/branches/{branch}
+func (c *HTTPClient) GetBranchSHA(ctx context.Context, owner, repo, branch string) (string, error) {
+	resp, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/branches/%s", owner, repo, branch), nil)
+	if err != nil {
+		return "", err
+	}
+	var b struct {
+		Commit struct {
+			ID string `json:"id"`
+		} `json:"commit"`
+	}
+	if err := c.decodeJSON(resp, &b); err != nil {
+		return "", fmt.Errorf("get branch %s of %s/%s: %w", branch, owner, repo, err)
+	}
+	if b.Commit.ID == "" {
+		return "", fmt.Errorf("get branch %s of %s/%s: no commit in response", branch, owner, repo)
+	}
+	return b.Commit.ID, nil
+}
+
 // CreateBranch creates a new branch from a target ref.
 // POST /repos/{owner}/{repo}/branches
 func (c *HTTPClient) CreateBranch(ctx context.Context, owner, repo, name, target string) error {
