@@ -85,3 +85,48 @@ func TestForge_RemoveLabel(t *testing.T) {
 		t.Fatalf("second removal must be a no-op: %v", err)
 	}
 }
+
+// merge-async runs rules in the background; the failure is only visible
+// through GET merge-async/{uuid} for the UUID the request returned.
+func TestForge_LastMergeResult(t *testing.T) {
+	srv, f := newTestForge(t)
+	srv.AddPR("org", "app", ghfake.PR{Number: 5, HeadSHA: "sha5", BaseRef: "main"})
+	ctx := context.Background()
+	rp := srv.Repo("org", "app")
+	mr, ok := f.(forge.MergeResulter)
+	if !ok {
+		t.Fatal("github forge does not report async merge results")
+	}
+
+	if res, err := mr.LastMergeResult(ctx, "org", "app", 5); err != nil || res != nil {
+		t.Fatalf("result before any merge = %+v, %v", res, err)
+	}
+	if err := f.MergePR(ctx, "org", "app", 5); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mr.LastMergeResult(ctx, "org", "app", 5)
+	if err != nil || res == nil || res.Status != forge.MergePending {
+		t.Fatalf("pending result = %+v, %v", res, err)
+	}
+
+	rp.AsyncMergeResult = map[string]string{"failed": "Repository rule violations found: 1 review thread unresolved"}
+	res, err = mr.LastMergeResult(ctx, "org", "app", 5)
+	if err != nil || res == nil || res.Status != forge.MergeFailed || !strings.Contains(res.Message, "rule violations") {
+		t.Fatalf("failed result = %+v, %v", res, err)
+	}
+	if got := rp.AsyncResultReads; len(got) == 0 || got[len(got)-1] != rp.AsyncUUIDs[0] {
+		t.Fatalf("result read %v, want the UUID merge-async returned (%v)", got, rp.AsyncUUIDs)
+	}
+
+	// A 409 hands back the pending request's UUID; that one is tracked.
+	rp.AsyncMergeConflict = true
+	if err := f.MergePR(ctx, "org", "app", 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mr.LastMergeResult(ctx, "org", "app", 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := rp.AsyncResultReads[len(rp.AsyncResultReads)-1]; got != "uuid-in-flight" {
+		t.Fatalf("after 409 read %q, want the in-flight UUID", got)
+	}
+}

@@ -640,16 +640,21 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 	// The forge merges in the background and can still refuse a member, so
 	// the stack counts as landed only once every member reads as merged. The
 	// wait also keeps the next batch from racing the merge on the target.
-	open, waited, err := e.awaitStackMerged(ctx, members)
+	w, err := e.awaitStackMerged(ctx, ent.PrNumber, members)
 	if err != nil {
 		return fmt.Errorf("await stack merge of PR #%d: %w", ent.PrNumber, err)
 	}
-	if len(open) > 0 {
-		setAll(forge.MQStatus{State: pg.CheckStateError, Description: "Stack merge did not complete"})
+	if len(w.open) > 0 {
 		slog.Error("batch stack merge not verified", "batch", b.ID, "pr", ent.PrNumber,
-			"open", stackNumbers(open), "waited", waited)
+			"open", stackNumbers(w.open), "waited", w.waited, "merge_result", w.result)
+		// Only a definite failure with nothing merged may land another way;
+		// a pending merge could still run and land every member twice.
+		if w.result != nil && w.result.Status == forge.MergeFailed && len(w.open) == len(members) {
+			return e.landStackByFastForward(ctx, b, ent, members, setAll, w.result.Message)
+		}
+		setAll(forge.MQStatus{State: pg.CheckStateError, Description: "Stack merge did not complete"})
 		e.eject(ctx, b, ent, metrics.ReasonNotLanded, pg.CheckStateError, "Stack merge did not complete",
-			e.stackNotMergedComment(ctx, b.TargetBranch, members, open, waited))
+			e.stackNotMergedComment(ctx, b.TargetBranch, members, w))
 		b.CurrentIds = nil
 		return e.next(ctx, b)
 	}
@@ -669,42 +674,140 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 	return e.finish(ctx, b, build)
 }
 
-// awaitStackMerged polls until every member reads as merged and returns the
-// members still open when the wait runs out, and how long it waited.
-func (e *Engine) awaitStackMerged(ctx context.Context, members []forge.StackPR) ([]forge.StackPR, time.Duration, error) {
+// stackWait is how a stack merge ended: the members still open, how long
+// the wait took, and the forge's own result of the merge when it reports one.
+type stackWait struct {
+	open   []forge.StackPR
+	waited time.Duration
+	result *forge.MergeResult
+}
+
+// awaitStackMerged polls until every member reads as merged. It stops early
+// once the forge reports the merge of top failed.
+func (e *Engine) awaitStackMerged(ctx context.Context, top int64, members []forge.StackPR) (stackWait, error) {
 	interval := cmp.Or(e.StackMergedPollInterval, time.Second)
 	attempts := cmp.Or(e.StackMergedPollAttempts, stackMergedBaseAttempts+stackMergedAttemptsPerMember*len(members))
 	start := time.Now()
-	open := members
+	w := stackWait{open: members}
+	resulter, _ := e.Forge.(forge.MergeResulter)
 	for i := range attempts {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return open, time.Since(start), ctx.Err()
+				w.waited = time.Since(start)
+				return w, ctx.Err()
 			case <-time.After(interval):
 			}
 		}
-		open = slices.DeleteFunc(slices.Clone(open), func(m forge.StackPR) bool {
+		w.open = slices.DeleteFunc(slices.Clone(w.open), func(m forge.StackPR) bool {
 			pr, err := e.Forge.GetPR(ctx, e.Owner, e.Repo, m.Number)
 			return err == nil && pr != nil && pr.Merged
 		})
-		if len(open) == 0 {
-			return nil, time.Since(start), nil
+		if len(w.open) == 0 {
+			break
+		}
+		if resulter != nil {
+			res, err := resulter.LastMergeResult(ctx, e.Owner, e.Repo, top)
+			if err != nil {
+				slog.Warn("read stack merge result", "pr", top, "error", err)
+			} else if res != nil {
+				w.result = res
+				if res.Status == forge.MergeFailed {
+					break
+				}
+			}
 		}
 	}
-	return open, time.Since(start), nil
+	w.waited = time.Since(start)
+	return w, nil
+}
+
+// landStackByFastForward lands a stack whose forge merge failed the way a
+// batch lands: the target is fast-forwarded to the tested SHA, which holds
+// every member's head, and the members are closed with that SHA. It refuses,
+// ejecting the stack, unless the target is still the tested base and every
+// member head is in the tested commit.
+func (e *Engine) landStackByFastForward(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry, members []forge.StackPR, setAll func(forge.MQStatus), mergeErr string) error {
+	sha := b.BranchSha.String
+	refuse := func(why string) error {
+		setAll(forge.MQStatus{State: pg.CheckStateError, Description: "Stack merge failed"})
+		slog.Error("batch stack fast-forward refused", "batch", b.ID, "pr", ent.PrNumber, "merge_error", mergeErr, "why", why)
+		e.eject(ctx, b, ent, metrics.ReasonNotLanded, pg.CheckStateError, "Stack merge failed",
+			fmt.Sprintf("❌ Removed from merge queue: the forge's stack merge failed:\n\n```\n%s\n```\n\n"+
+				"gitea-mq could not land the tested commit `%s` instead: %s. Nothing from this stack landed; re-schedule once fixed.",
+				mergeErr, sha, why))
+		b.CurrentIds = nil
+		return e.next(ctx, b)
+	}
+
+	up, err := e.Forge.IsUpToDate(ctx, e.Owner, e.Repo, b.TargetBranch, sha)
+	if err != nil {
+		return fmt.Errorf("check target tip of %s: %w", b.TargetBranch, err)
+	}
+	if !up {
+		return refuse(fmt.Sprintf("`%s` moved since the stack was tested", b.TargetBranch))
+	}
+	for _, m := range members {
+		in, err := e.Forge.IsUpToDate(ctx, e.Owner, e.Repo, m.HeadSHA, sha)
+		if err != nil {
+			return fmt.Errorf("check #%d is in the tested commit: %w", m.Number, err)
+		}
+		if !in {
+			return refuse(fmt.Sprintf("#%d's head `%s` is not in the tested commit", m.Number, m.HeadSHA))
+		}
+	}
+	if err := e.Forge.FastForward(ctx, e.Owner, e.Repo, b.TargetBranch, sha); err != nil {
+		var denied *forge.PushDeniedError
+		switch {
+		case errors.Is(err, forge.ErrNotFastForward):
+			return refuse(fmt.Sprintf("`%s` moved since the stack was tested", b.TargetBranch))
+		case errors.As(err, &denied):
+			return refuse("the push was denied: " + denied.Message)
+		default:
+			return fmt.Errorf("fast-forward %s: %w", b.TargetBranch, err)
+		}
+	}
+	tip, visible, err := e.awaitTarget(ctx, b.TargetBranch, sha)
+	if err != nil {
+		return fmt.Errorf("confirm %s landed on %s: %w", sha, b.TargetBranch, err)
+	}
+	if !visible {
+		return refuse(fmt.Sprintf("the fast-forward was accepted but `%s` is at `%s`", b.TargetBranch, tip))
+	}
+
+	b.FfRetries = 0
+	landed := b.CurrentIds
+	b.LandedIds = append(b.LandedIds, landed...)
+	b.CurrentIds = nil
+	build := popNext(b)
+	if err := e.Queue.SaveBatch(ctx, b, slices.Concat(landed, b.EjectedIds)...); err != nil {
+		return err
+	}
+	slog.Warn("batch landed", "batch", b.ID, "sha", sha, "prs", 1, "via", "fast-forward after failed stack merge",
+		"pr", ent.PrNumber, "members", stackNumbers(members), "merge_error", mergeErr)
+	metrics.Dequeued(e.Forge.Kind(), e.Owner, e.Repo, ent, metrics.ReasonMerged)
+	for _, m := range members {
+		logutil.WarnIfErr(e.Forge.Comment(ctx, e.Owner, e.Repo, m.Number, fmt.Sprintf(
+			"✅ Merged as `%s` via batch #%d. The forge's stack merge failed (%s), so gitea-mq fast-forwarded `%s` "+
+				"to the tested commit, which contains this PR.", sha, b.ID, mergeErr, b.TargetBranch)),
+			"post comment failed", "pr", m.Number)
+		logutil.WarnIfErr(e.Forge.ClosePR(ctx, e.Owner, e.Repo, m.Number), "close pr failed", "pr", m.Number)
+	}
+	return e.finish(ctx, b, build)
 }
 
 // stackNotMergedComment names every member still open after a stack merge,
-// with the forge's mergeable state and blockers, and the members that merged.
-func (e *Engine) stackNotMergedComment(ctx context.Context, base string, members, open []forge.StackPR, waited time.Duration) string {
-	blockers, err := forge.MergeBlockers(ctx, e.Forge, e.Owner, e.Repo, base, stackNumbers(open))
+// with the forge's merge result, mergeable state and blockers, and the
+// members that merged.
+func (e *Engine) stackNotMergedComment(ctx context.Context, base string, members []forge.StackPR, w stackWait) string {
+	blockers, err := forge.MergeBlockers(ctx, e.Forge, e.Owner, e.Repo, base, stackNumbers(w.open))
 	if err != nil {
 		slog.Warn("diagnose stack merge: merge blockers", "error", err)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "❌ Removed from merge queue: the forge accepted the stack merge, but after %s these PRs are still not merged:\n\n",
-		waited.Round(time.Second))
+		w.waited.Round(time.Second))
+	open := w.open
 	for _, m := range open {
 		fmt.Fprintf(&b, "- #%d", m.Number)
 		var why []string
@@ -730,8 +833,15 @@ func (e *Engine) stackNotMergedComment(ctx context.Context, base string, members
 	if len(merged) == 0 {
 		merged = []string{"none"}
 	}
-	fmt.Fprintf(&b, "\nMerged: %s.\n\nFix what blocks them (review threads, reviews, required checks), then re-schedule.",
-		strings.Join(merged, ", "))
+	fmt.Fprintf(&b, "\nMerged: %s.\n\n", strings.Join(merged, ", "))
+	if w.result != nil {
+		fmt.Fprintf(&b, "The forge reports this merge as `%s`", w.result.Status)
+		if w.result.Message != "" {
+			fmt.Fprintf(&b, ": %s", w.result.Message)
+		}
+		b.WriteString(".\n\n")
+	}
+	b.WriteString("Fix what blocks them (review threads, reviews, required checks), then re-schedule.")
 	return b.String()
 }
 

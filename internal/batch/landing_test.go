@@ -14,6 +14,7 @@ import (
 	"github.com/Mic92/gitea-mq/internal/batch"
 	"github.com/Mic92/gitea-mq/internal/forge"
 	"github.com/Mic92/gitea-mq/internal/metrics"
+	"github.com/Mic92/gitea-mq/internal/queue"
 	"github.com/Mic92/gitea-mq/internal/store/pg"
 )
 
@@ -284,5 +285,142 @@ func TestHandlePass_StackBlockedAfterCISkipsMerge(t *testing.T) {
 	}
 	if b.State != pg.BatchStateDone {
 		t.Fatalf("batch = %+v", b)
+	}
+}
+
+// failedStackMerge makes #10 top a stack of #8..#10 whose tested build
+// contains every member head, and whose async merge fails with msg (or stays
+// pending when msg is "").
+func failedStackMerge(t *testing.T, msg string) (*batch.Engine, *fakeForge, *queue.Service, context.Context) {
+	t.Helper()
+	e, f, svc, ctx := setup(t, 10)
+	stackFor(f, 10)
+	e.StackMergedPollInterval, e.StackMergedPollAttempts = 1, 50
+	e.LandedPollInterval, e.LandedPollAttempts = 1, 1
+	// The build merges the top, whose history holds the lower heads.
+	f.IsUpToDateFn = func(_ context.Context, _, _, base, head string) (bool, error) {
+		switch base {
+		case "main":
+			return strings.Contains(head, f.target), nil
+		case "sha8", "sha9":
+			return strings.Contains(head, "sha10"), nil
+		}
+		return strings.Contains(head, base), nil
+	}
+	f.LastMergeResultFn = func(context.Context, string, string, int64) (*forge.MergeResult, error) {
+		if len(f.CallsTo("MergePR")) == 0 {
+			return nil, nil
+		}
+		if msg == "" {
+			return &forge.MergeResult{Status: forge.MergePending}, nil
+		}
+		return &forge.MergeResult{Status: forge.MergeFailed, Message: msg}, nil
+	}
+	return e, f, svc, ctx
+}
+
+// Production: merge-async answered 202 and then failed for an App-side
+// reason while every member was mergeable. The tested SHA holds every
+// member, so the stack lands like a batch.
+func TestHandlePass_FailedStackMergeLandsByFastForward(t *testing.T) {
+	e, f, svc, ctx := failedStackMerge(t, "Repository rule violations found")
+	advanced := countAdvance(e)
+
+	b, _ := e.FormAndBuild(ctx, "main")
+	tested := b.BranchSha.String
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+
+	if f.target != tested {
+		t.Fatalf("target = %q, want fast-forward to %q", f.target, tested)
+	}
+	if b.State != pg.BatchStateDone || len(b.LandedIds) != 1 || len(b.EjectedIds) != 0 {
+		t.Fatalf("batch = %+v", b)
+	}
+	if ent, _ := svc.GetEntry(ctx, e.RepoID, 10); ent != nil {
+		t.Fatal("landed stack top still queued")
+	}
+	for _, n := range []int64{8, 9, 10} {
+		cs := commentsTo(f, n)
+		if len(cs) != 1 || !strings.Contains(cs[0], tested) || !strings.Contains(cs[0], "Repository rule violations found") {
+			t.Fatalf("PR #%d comments = %q", n, cs)
+		}
+		if !slices.ContainsFunc(f.CallsTo("ClosePR"), func(c forge.MockCall) bool { return c.Args[2].(int64) == n }) {
+			t.Fatalf("PR #%d not closed after landing", n)
+		}
+	}
+	if *advanced != 1 {
+		t.Fatalf("queue advanced %d times, want 1", *advanced)
+	}
+	// The failure is read as soon as it is reported, not after the full wait.
+	if n := len(f.CallsTo("LastMergeResult")); n > 3 {
+		t.Fatalf("LastMergeResult polled %d times after it reported failed", n)
+	}
+}
+
+func TestHandlePass_FailedStackMergeTargetMovedEjects(t *testing.T) {
+	e, f, svc, ctx := failedStackMerge(t, "rule violations")
+	f.MergePRFn = func(context.Context, string, string, int64) error {
+		f.target = "main1" // someone pushed while GitHub was merging
+		return nil
+	}
+
+	b, _ := e.FormAndBuild(ctx, "main")
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.CallsTo("FastForward")); n != 0 {
+		t.Fatalf("FastForward called %d times onto a moved target", n)
+	}
+	if n := len(f.CallsTo("ClosePR")); n != 0 {
+		t.Fatalf("ClosePR called %d times though nothing landed", n)
+	}
+	cs := commentsTo(f, 10)
+	if len(cs) != 1 || !strings.Contains(cs[0], "rule violations") || !strings.Contains(cs[0], "moved") {
+		t.Fatalf("comments = %q", cs)
+	}
+	if ent, _ := svc.GetEntry(ctx, e.RepoID, 10); ent != nil {
+		t.Fatal("stack top still queued")
+	}
+}
+
+func TestHandlePass_FailedStackMergeMemberNotInBuildEjects(t *testing.T) {
+	e, f, _, ctx := failedStackMerge(t, "rule violations")
+	isUp := f.IsUpToDateFn
+	f.IsUpToDateFn = func(ctx context.Context, o, r, base, head string) (bool, error) {
+		if base == "sha8" {
+			return false, nil
+		}
+		return isUp(ctx, o, r, base, head)
+	}
+
+	b, _ := e.FormAndBuild(ctx, "main")
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.CallsTo("FastForward")); n != 0 {
+		t.Fatalf("FastForward called %d times with a member missing from the build", n)
+	}
+	if cs := commentsTo(f, 10); len(cs) != 1 || !strings.Contains(cs[0], "#8") || !strings.Contains(cs[0], "not in the tested commit") {
+		t.Fatalf("comments = %q", cs)
+	}
+}
+
+// A merge GitHub still reports pending may yet run; landing it a second way
+// could put every member on the target twice.
+func TestHandlePass_PendingStackMergeIsNotFastForwarded(t *testing.T) {
+	e, f, _, ctx := failedStackMerge(t, "")
+	e.StackMergedPollAttempts = 3
+
+	b, _ := e.FormAndBuild(ctx, "main")
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.CallsTo("FastForward")); n != 0 {
+		t.Fatalf("FastForward called %d times while the forge merge is pending", n)
+	}
+	if cs := commentsTo(f, 10); len(cs) != 1 || !strings.Contains(cs[0], "pending") {
+		t.Fatalf("comments = %q", cs)
 	}
 }

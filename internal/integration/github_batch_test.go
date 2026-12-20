@@ -153,3 +153,61 @@ func TestGithub_BatchFlow_Green(t *testing.T) {
 		t.Fatalf("batch branch %s not cleaned up", live.BranchName.String)
 	}
 }
+
+// The production failure end to end through the GitHub adapter: merge-async
+// accepts the stack, its result endpoint later reports failed, and gitea-mq
+// lands the tested SHA by fast-forward and closes both members.
+func TestGithub_FailedStackMergeLandsByFastForward(t *testing.T) {
+	srv := ghfake.New()
+	t.Cleanup(srv.Close)
+	srv.AddRepo("org", "app")
+	srv.AddInstallation(100, "org/app")
+	repo := srv.Repo("org", "app")
+	srv.AddPR("org", "app", ghfake.PR{Number: 1, BaseRef: "main", HeadRef: "s1", HeadSHA: "sha1"})
+	srv.AddPR("org", "app", ghfake.PR{Number: 2, BaseRef: "s1", HeadRef: "s2", HeadSHA: "sha2"})
+	repo.Stacks = []ghfake.Stack{{BaseRef: "main", PRs: []int64{1, 2}}}
+	repo.AsyncMergeResult = map[string]string{"failed": "Repository rule violations found"}
+
+	app, err := githubpkg.NewApp(1, testutil.GithubAppKey(), srv.URL+"/api/v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f := githubpkg.NewForge(app, "")
+	svc := queue.NewService(testutil.TestDB(t))
+	dbRepo, _ := svc.GetOrCreateRepo(ctx, "github", "org", "app")
+	if _, err := svc.Enqueue(ctx, dbRepo.ID, 2, "sha2", "main", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	eng := &batch.Engine{
+		Forge: f, Queue: svc, Owner: "org", Repo: "app", RepoID: dbRepo.ID,
+		StackMergedPollInterval: time.Millisecond, StackMergedPollAttempts: 20,
+		LandedPollInterval: time.Millisecond, LandedPollAttempts: 2,
+	}
+
+	b, err := eng.FormAndBuild(ctx, "main")
+	if err != nil || b == nil {
+		t.Fatalf("FormAndBuild = %+v, %v", b, err)
+	}
+	if err := eng.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.AsyncMerges) != 1 || len(repo.AsyncResultReads) == 0 || repo.AsyncResultReads[0] != repo.AsyncUUIDs[0] {
+		t.Fatalf("merges %v, result reads %v, uuids %v", repo.AsyncMerges, repo.AsyncResultReads, repo.AsyncUUIDs)
+	}
+	if repo.Refs["main"] != b.BranchSha.String {
+		t.Fatalf("main = %q, want the tested %q", repo.Refs["main"], b.BranchSha.String)
+	}
+	for _, n := range []int64{1, 2} {
+		if repo.PRs[n].State != "closed" {
+			t.Fatalf("PR #%d state = %q, want closed", n, repo.PRs[n].State)
+		}
+	}
+	if b.State != pg.BatchStateDone || len(b.LandedIds) != 1 {
+		t.Fatalf("batch = %+v", b)
+	}
+}

@@ -202,6 +202,29 @@ func MergeBlockers(ctx context.Context, f Forge, owner, name, base string, numbe
 	return mb.MergeBlockers(ctx, owner, name, base, numbers)
 }
 
+// Results of a merge the forge runs in the background.
+const (
+	MergePending  = "pending"
+	MergeMerged   = "merged"
+	MergeEnqueued = "enqueued"
+	MergeFailed   = "failed"
+)
+
+// MergeResult is the forge's verdict on a background merge: one of the
+// Merge* statuses, with the forge's message (the failure reason when failed).
+type MergeResult struct {
+	Status  string
+	Message string
+}
+
+// MergeResulter is optionally implemented by forges whose MergePR runs in the
+// background (GitHub merge-async), where repository rules are evaluated after
+// the request was accepted. LastMergeResult reads the result of the last merge
+// gitea-mq requested for the PR; nil when none is known.
+type MergeResulter interface {
+	LastMergeResult(ctx context.Context, owner, name string, number int64) (*MergeResult, error)
+}
+
 // CancelMergeIntent withdraws whatever signal put the PR into the queue:
 // forge-native automerge and, when configured, the merge label.
 func CancelMergeIntent(ctx context.Context, f Forge, owner, name string, number int64, mergeLabel string) error {

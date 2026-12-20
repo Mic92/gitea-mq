@@ -34,6 +34,7 @@ type MockForge struct {
 	ListBranchesFn      func(ctx context.Context, owner, name string) ([]string, error)
 	BranchSHAFn         func(ctx context.Context, owner, name, branch string) (string, error)
 	MergeBlockersFn     func(ctx context.Context, owner, name, base string, numbers []int64) (map[int64][]string, error)
+	LastMergeResultFn   func(ctx context.Context, owner, name string, number int64) (*MergeResult, error)
 	IsUpToDateFn        func(ctx context.Context, owner, name, base, headSHA string) (bool, error)
 	CancelAutoMergeFn   func(ctx context.Context, owner, name string, number int64) error
 	RemoveLabelFn       func(ctx context.Context, owner, name string, number int64, label string) error
@@ -56,6 +57,7 @@ var (
 	_ DependencyResolver = (*MockForge)(nil)
 	_ Labeler            = (*MockForge)(nil)
 	_ MergeBlockerFinder = (*MockForge)(nil)
+	_ MergeResulter      = (*MockForge)(nil)
 )
 
 func (m *MockForge) RemoveLabel(ctx context.Context, owner, name string, number int64, label string) error {
@@ -225,6 +227,14 @@ func (m *MockForge) MergeBlockers(ctx context.Context, owner, name, base string,
 	m.record("MergeBlockers", owner, name, base, numbers)
 	if m.MergeBlockersFn != nil {
 		return m.MergeBlockersFn(ctx, owner, name, base, numbers)
+	}
+	return nil, nil
+}
+
+func (m *MockForge) LastMergeResult(ctx context.Context, owner, name string, number int64) (*MergeResult, error) {
+	m.record("LastMergeResult", owner, name, number)
+	if m.LastMergeResultFn != nil {
+		return m.LastMergeResultFn(ctx, owner, name, number)
 	}
 	return nil, nil
 }

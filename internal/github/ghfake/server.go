@@ -127,8 +127,16 @@ type Repo struct {
 	AsyncMerges []int64
 	// AsyncMergeStatus is the reported status (default "pending").
 	AsyncMergeStatus string
-	// AsyncMergeConflict makes merge-async return 409.
+	// AsyncMergeConflict makes merge-async return 409 with the UUID
+	// "uuid-in-flight".
 	AsyncMergeConflict bool
+	// AsyncUUIDs lists the UUIDs merge-async handed out; AsyncResultReads the
+	// UUIDs GET merge-async/{uuid} was asked for.
+	AsyncUUIDs       []string
+	AsyncResultReads []string
+	// AsyncMergeResult is the single status => message GET merge-async/{uuid}
+	// reports; empty means pending.
+	AsyncMergeResult map[string]string
 
 	LabelEvents map[int64][]LabelEvent
 	Permissions map[string]string
@@ -308,6 +316,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+apiV3+"/repos/{o}/{r}/merges", s.hMerge)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/stacks", s.hListStacks)
 	mux.HandleFunc("PUT "+apiV3+"/repos/{o}/{r}/pulls/{n}/merge-async", s.hMergeAsync)
+	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/pulls/{n}/merge-async/{uuid}", s.hMergeAsyncResult)
 	mux.HandleFunc("DELETE "+apiV3+"/repos/{o}/{r}/issues/{n}/labels/{l}", s.hRemoveLabel)
 	mux.HandleFunc("POST "+apiV3+"/repos/{o}/{r}/issues/{n}/labels", s.hAddLabels)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/issues/{n}/events", s.hIssueEvents)
@@ -859,15 +868,35 @@ func (s *Server) hMergeAsync(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if rp.AsyncMergeConflict {
-		writeJSON(w, 409, map[string]any{"message": "a merge request already exists"})
+		writeJSON(w, 409, map[string]any{"status": "pending", "details": map[string]any{
+			"message": "a merge request already exists", "uuid": "uuid-in-flight",
+		}})
 		return
 	}
 	rp.AsyncMerges = append(rp.AsyncMerges, n)
+	uuid := fmt.Sprintf("uuid-%d-%d", n, len(rp.AsyncMerges))
+	rp.AsyncUUIDs = append(rp.AsyncUUIDs, uuid)
 	status := rp.AsyncMergeStatus
 	if status == "" {
 		status = "pending"
 	}
-	writeJSON(w, 202, map[string]any{"status": status, "details": map[string]any{"message": "boom"}})
+	writeJSON(w, 202, map[string]any{"status": status, "details": map[string]any{"message": "boom", "uuid": uuid}})
+}
+
+func (s *Server) hMergeAsyncResult(w http.ResponseWriter, r *http.Request) {
+	rp, ok := s.repoOr404(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uuid := r.PathValue("uuid")
+	rp.AsyncResultReads = append(rp.AsyncResultReads, uuid)
+	status, message := "pending", ""
+	for st, msg := range rp.AsyncMergeResult {
+		status, message = st, msg
+	}
+	writeJSON(w, 200, map[string]any{"status": status, "details": map[string]any{"message": message, "uuid": uuid}})
 }
 
 func (s *Server) hRemoveLabel(w http.ResponseWriter, r *http.Request) {

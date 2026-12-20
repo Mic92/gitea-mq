@@ -132,10 +132,17 @@ Landings are verified, never assumed:
   threads where the target requires them resolved. A blocked stack is removed
   with a comment listing each member's blocker, so no CI run or doomed merge is
   spent on it.
-- GitHub's stack merge answers `202` and runs in the background, where it can
-  still fail. gitea-mq waits (60s plus 5s per member) until every member reads
-  as merged; members still open are reported with their `mergeable_state` and
-  blockers, the stack is removed from the queue, and the queue moves on.
+- GitHub's stack merge answers `202` and runs in the background, where
+  repository rules are only evaluated later. gitea-mq keeps the request's UUID,
+  polls `GET /pulls/{n}/merge-async/{uuid}` alongside the members' merged
+  state (for up to 60s plus 5s per member), and logs the result. If GitHub
+  reports the merge `failed` and nothing merged, the stack lands like a
+  batch: when the target is still the tested base and every member's head is
+  in the tested commit, gitea-mq fast-forwards the target to it and closes
+  each member with a "Merged as `<sha>`" comment quoting GitHub's failure. A
+  merge still `pending` is never landed a second way. Otherwise the open
+  members are reported with GitHub's result, `mergeable_state` and blockers,
+  the stack is removed from the queue, and the queue moves on.
 
 ## Draft PRs
 
