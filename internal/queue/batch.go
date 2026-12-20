@@ -61,6 +61,45 @@ func (s *Service) FormBatch(ctx context.Context, repoID int64, targetBranch stri
 	return &batch, nil
 }
 
+// QueuedHead returns up to limit queued entries in the order FormBatch would
+// take them, without claiming them.
+func (s *Service) QueuedHead(ctx context.Context, repoID int64, targetBranch string, limit int) ([]pg.QueueEntry, error) {
+	return s.queries().TakeQueuedHead(ctx, pg.TakeQueuedHeadParams{
+		RepoID:       repoID,
+		TargetBranch: targetBranch,
+		Limit:        int32(limit),
+	})
+}
+
+// JoinBatch atomically adds queued entries to a live batch as members and
+// current members, marking them testing, and refreshes b from the row.
+func (s *Service) JoinBatch(ctx context.Context, b *pg.Batch, entryIDs []int64) error {
+	err := s.withTx(ctx, func(q *pg.Queries) error {
+		if err := q.SetEntryActiveBatch(ctx, pg.SetEntryActiveBatchParams{
+			ActiveBatchID: pgtype.Int8{Int64: b.ID, Valid: true},
+			Ids:           entryIDs,
+		}); err != nil {
+			return fmt.Errorf("set active batch: %w", err)
+		}
+		if err := q.AppendBatchMembers(ctx, pg.AppendBatchMembersParams{ID: b.ID, Ids: entryIDs}); err != nil {
+			return fmt.Errorf("append batch members: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fresh, err := s.GetBatch(ctx, b.ID)
+	if err != nil {
+		return err
+	}
+	if fresh == nil {
+		return ErrBatchNotLive
+	}
+	*b = *fresh
+	return nil
+}
+
 // GetLiveBatch returns the live (forming/testing) batch for a queue, or nil.
 func (s *Service) GetLiveBatch(ctx context.Context, repoID int64, targetBranch string) (*pg.Batch, error) {
 	b, err := s.queries().GetLiveBatch(ctx, pg.GetLiveBatchParams{

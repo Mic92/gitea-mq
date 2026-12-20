@@ -82,6 +82,7 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_PRIORITY_LABEL` | no | - | PRs carrying this label are tested ahead of unlabelled ones, without interrupting running tests |
 | `GITEA_MQ_LABEL_PREFIX` | no | `mq/` | Prefix of the queue state labels set on PRs (see [Queue labels](#queue-labels)); set to `none` to disable |
 | `GITEA_MQ_BATCH_MAX` | no | `1` | Max PRs tested together as one batch. `1` = batching off (legacy behaviour). `0` = everything currently queued |
+| `GITEA_MQ_BATCH_JOIN_WINDOW` | no | `0` | A Go duration (e.g. `2m`). PRs queued while the current batch has been building for less than this join it: the batch branch is rebuilt with them and CI restarts. `0` = off, later PRs wait for the next batch. Needs `GITEA_MQ_BATCH_MAX` ≠ 1 |
 | `GITEA_MQ_BISECT_MAX_STEPS` | no | `0` | Cap on CI builds spent bisecting one batch. `0` = unlimited |
 | `GITEA_MQ_REFRESH_INTERVAL` | no | `10s` | Dashboard auto-refresh interval |
 | `GITEA_MQ_DISCOVERY_INTERVAL` | no | `5m` | How often to re-scan Gitea topics and GitHub installations |
@@ -96,6 +97,13 @@ branch itself** to the tested SHA (the merged tree is exactly what CI saw). On
 red it bisects: split, retest the first half from the current target tip, land
 passing halves immediately, eject the failing singleton, then continue with the
 pending halves.
+
+With `GITEA_MQ_BATCH_JOIN_WINDOW` set, a PR enqueued while the live batch is
+younger than the window joins it instead of waiting: the batch branch is
+rebuilt with the newcomer and its CI restarts. Joining stops once the batch
+holds `BATCH_MAX` PRs, never involves a stack top (on either side), and never
+happens once the batch has started bisecting or landing. Each join restarts the
+window, so keep it short relative to your CI time.
 
 Trade-offs and prerequisites:
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Mic92/gitea-mq/internal/batch"
 	"github.com/Mic92/gitea-mq/internal/forge"
@@ -759,5 +760,134 @@ func TestHandlePass_StackTargetMovedRebuilds(t *testing.T) {
 	}
 	if b.State != pg.BatchStateTesting || b.FfRetries != 1 || b.Builds != 2 || !strings.Contains(b.BranchSha.String, "main1") {
 		t.Fatalf("batch not rebuilt on the new tip: %+v", b)
+	}
+}
+
+// joinSetup builds a batch of #10 and #20 with a join window, then enqueues
+// the late PRs.
+func joinSetup(t *testing.T, window time.Duration, batchMax int, late ...int64) (*batch.Engine, *fakeForge, *queue.Service, context.Context, *pg.Batch) {
+	t.Helper()
+	e, f, svc, ctx := setup(t, 10, 20)
+	e.JoinWindow, e.BatchMax = window, batchMax
+	b, err := e.FormAndBuild(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range late {
+		if _, err := svc.Enqueue(ctx, e.RepoID, n, fmt.Sprintf("sha%d", n), "main", false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e, f, svc, ctx, b
+}
+
+func TestJoinLate_JoinsInsideWindow(t *testing.T) {
+	e, _, svc, ctx, b := joinSetup(t, time.Hour, 5, 30)
+	oldSHA := b.BranchSha.String
+
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	b = mustLive(t, svc, ctx, e.RepoID)
+	if len(b.CurrentIds) != 3 || len(b.MemberIds) != 3 || b.Builds != 2 || b.State != pg.BatchStateTesting {
+		t.Fatalf("batch after join: %+v", b)
+	}
+	wantSHA := "m(m(m(main0,sha10),sha20),sha30)"
+	if b.BranchSha.String == oldSHA || b.BranchSha.String != wantSHA {
+		t.Fatalf("branch sha = %q, want %q", b.BranchSha.String, wantSHA)
+	}
+	ent, _ := svc.GetEntry(ctx, e.RepoID, 30)
+	if ent.MergeBranchSha.String != wantSHA || ent.ActiveBatchID.Int64 != b.ID || ent.State != pg.EntryStateTesting {
+		t.Fatalf("joiner not wired to batch: %+v", ent)
+	}
+}
+
+func TestJoinLate_NoJoinAfterWindow(t *testing.T) {
+	e, _, svc, ctx, _ := joinSetup(t, time.Nanosecond, 5, 30)
+	time.Sleep(5 * time.Millisecond)
+
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustLive(t, svc, ctx, e.RepoID); len(b.CurrentIds) != 2 || b.Builds != 1 {
+		t.Fatalf("batch changed after window: %+v", b)
+	}
+}
+
+func TestJoinLate_NoJoinWhenFull(t *testing.T) {
+	e, _, svc, ctx, _ := joinSetup(t, time.Hour, 2, 30)
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustLive(t, svc, ctx, e.RepoID); len(b.CurrentIds) != 2 || b.Builds != 1 {
+		t.Fatalf("full batch changed: %+v", b)
+	}
+}
+
+func TestJoinLate_FillsOnlyRemainingRoom(t *testing.T) {
+	e, _, svc, ctx, _ := joinSetup(t, time.Hour, 3, 30, 40)
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	b := mustLive(t, svc, ctx, e.RepoID)
+	ent40, _ := svc.GetEntry(ctx, e.RepoID, 40)
+	if len(b.CurrentIds) != 3 || ent40.State != pg.EntryStateQueued {
+		t.Fatalf("join exceeded BatchMax: batch=%+v #40=%+v", b, ent40)
+	}
+}
+
+func TestJoinLate_StackTopStaysOut(t *testing.T) {
+	e, f, svc, ctx, _ := joinSetup(t, time.Hour, 5, 30)
+	stackFor(f, 30)
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	b := mustLive(t, svc, ctx, e.RepoID)
+	ent, _ := svc.GetEntry(ctx, e.RepoID, 30)
+	if len(b.CurrentIds) != 2 || b.Builds != 1 || ent.State != pg.EntryStateQueued {
+		t.Fatalf("stack top joined: batch=%+v #30=%+v", b, ent)
+	}
+}
+
+func TestJoinLate_NoJoinIntoStackTopBatch(t *testing.T) {
+	e, f, svc, ctx := setup(t, 20)
+	stackFor(f, 20)
+	e.JoinWindow, e.BatchMax = time.Hour, 5
+	if _, err := e.FormAndBuild(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Enqueue(ctx, e.RepoID, 30, "sha30", "main", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustLive(t, svc, ctx, e.RepoID); len(b.CurrentIds) != 1 || b.Builds != 1 {
+		t.Fatalf("stack-top batch accepted a joiner: %+v", b)
+	}
+}
+
+func TestJoinLate_WindowZeroIsOff(t *testing.T) {
+	e, _, svc, ctx, _ := joinSetup(t, 0, 5, 30)
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustLive(t, svc, ctx, e.RepoID); len(b.CurrentIds) != 2 || b.Builds != 1 {
+		t.Fatalf("batch changed with window 0: %+v", b)
+	}
+}
+
+func TestJoinLate_NoJoinDuringBisection(t *testing.T) {
+	e, _, svc, ctx, b := joinSetup(t, time.Hour, 5, 30)
+	if err := e.HandleFail(ctx, b, "ci", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.JoinLate(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	b = mustLive(t, svc, ctx, e.RepoID)
+	ent, _ := svc.GetEntry(ctx, e.RepoID, 30)
+	if len(b.CurrentIds) != 1 || ent.State != pg.EntryStateQueued {
+		t.Fatalf("joined during bisection: batch=%+v #30=%+v", b, ent)
 	}
 }

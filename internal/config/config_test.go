@@ -99,6 +99,27 @@ func TestLoad_BatchMax(t *testing.T) {
 	}
 }
 
+func TestLoad_BatchJoinWindow(t *testing.T) {
+	setEnv(t, giteaEnv)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BatchJoinWindow != 0 {
+		t.Fatalf("default BatchJoinWindow = %v, want 0", cfg.BatchJoinWindow)
+	}
+	t.Setenv("GITEA_MQ_BATCH_JOIN_WINDOW", "90s")
+	if cfg, err = Load(); err != nil || cfg.BatchJoinWindow != 90*time.Second {
+		t.Fatalf("BatchJoinWindow = %v, err %v", cfg.BatchJoinWindow, err)
+	}
+	for _, bad := range []string{"-1s", "soon"} {
+		t.Setenv("GITEA_MQ_BATCH_JOIN_WINDOW", bad)
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
+	}
+}
+
 func TestLoad_LabelPrefix(t *testing.T) {
 	setEnv(t, giteaEnv)
 	for _, tc := range []struct{ env, want string }{

@@ -821,7 +821,15 @@ func startQueuedHeads(ctx context.Context, deps *Deps, result *PollResult) {
 			result.Errors = append(result.Errors, fmt.Errorf("get head for branch %s: %w", entry.TargetBranch, err))
 			continue
 		}
-		if head == nil || head.State != pg.EntryStateQueued {
+		if head == nil {
+			continue
+		}
+		if head.State != pg.EntryStateQueued {
+			if deps.Batch.Enabled() {
+				if err := deps.Batch.JoinLate(ctx, entry.TargetBranch); err != nil {
+					result.Errors = append(result.Errors, fmt.Errorf("join batch for %s: %w", entry.TargetBranch, err))
+				}
+			}
 			continue
 		}
 

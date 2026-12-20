@@ -116,6 +116,10 @@ INSERT INTO batches (repo_id, target_branch, member_ids, current_ids)
 VALUES ($1, $2, $3, $3)
 RETURNING *;
 
+-- name: AppendBatchMembers :exec
+UPDATE batches SET member_ids = member_ids || @ids::bigint[], current_ids = current_ids || @ids::bigint[]
+WHERE id = @id AND state IN ('forming', 'testing');
+
 -- name: GetBatch :one
 SELECT * FROM batches WHERE id = $1;
 

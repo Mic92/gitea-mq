@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -46,7 +47,10 @@ type Engine struct {
 	RepoID      int64
 	ExternalURL string
 
-	BatchMax       int
+	BatchMax int
+	// JoinWindow lets PRs queued after a batch started building join it while
+	// the build is younger than this. 0 disables joining.
+	JoinWindow     time.Duration
 	BisectMaxSteps int
 	CheckTimeout   time.Duration
 	FallbackChecks []string
@@ -194,6 +198,89 @@ func (e *Engine) FormAndBuild(ctx context.Context, targetBranch string) (*pg.Bat
 	}
 	slog.Info("batch formed", "batch", b.ID, "branch", targetBranch, "members", len(b.MemberIds))
 	return b, e.Build(ctx, b)
+}
+
+// JoinLate adds queued PRs to the live batch of targetBranch while its build
+// is younger than JoinWindow, then rebuilds the batch branch with them. Stack
+// tops never join and are never joined, and a batch that has begun to bisect
+// or land is left alone.
+func (e *Engine) JoinLate(ctx context.Context, targetBranch string) error {
+	if e.JoinWindow <= 0 {
+		return nil
+	}
+	defer e.lock(targetBranch)()
+	b, err := e.Queue.GetLiveBatch(ctx, e.RepoID, targetBranch)
+	if err != nil || b == nil || !e.joinable(b) {
+		return err
+	}
+	room := math.MaxInt32
+	if e.BatchMax > 0 {
+		room = e.BatchMax - len(b.CurrentIds)
+	}
+	if room <= 0 {
+		return nil
+	}
+	current, err := e.Queue.GetEntriesByIDs(ctx, b.CurrentIds)
+	if err != nil {
+		return fmt.Errorf("load batch members: %w", err)
+	}
+	joiners, err := e.joiners(ctx, b, current, room)
+	if err != nil || len(joiners) == 0 {
+		return err
+	}
+	if err := e.Queue.JoinBatch(ctx, b, ids(joiners)); err != nil {
+		return err
+	}
+	desc := fmt.Sprintf("Testing batch #%d (%d PRs)", b.ID, len(b.MemberIds))
+	for _, ent := range joiners {
+		logutil.WarnIfErr(e.Forge.SetMQStatus(ctx, e.Owner, e.Repo, ent.PrHeadSha, forge.MQStatus{
+			State: pg.CheckStatePending, Description: desc, TargetURL: e.prURL(ent.PrNumber),
+		}), "set mq status failed", "pr", ent.PrNumber)
+	}
+	slog.Info("batch joined late", "batch", b.ID, "joined", len(joiners), "members", len(b.MemberIds))
+	return e.rebuild(ctx, b)
+}
+
+// joinable reports whether b is still on its first, whole build and young
+// enough to take latecomers.
+func (e *Engine) joinable(b *pg.Batch) bool {
+	return b.State == pg.BatchStateTesting && b.TestingStartedAt.Valid &&
+		time.Since(b.TestingStartedAt.Time) < e.JoinWindow &&
+		len(loadPending(b.Pending)) == 0 && len(b.LandedIds) == 0 &&
+		len(b.CurrentIds)+len(b.EjectedIds) == len(b.MemberIds)
+}
+
+// joiners picks the queued entries, in queue order, that may join: at most
+// room of them, stopping at the first stack top, and none when the batch
+// itself holds a stack top or the priority class differs.
+func (e *Engine) joiners(ctx context.Context, b *pg.Batch, current []pg.QueueEntry, room int) ([]pg.QueueEntry, error) {
+	if len(current) == 0 {
+		return nil, nil
+	}
+	queued, err := e.Queue.QueuedHead(ctx, e.RepoID, b.TargetBranch, room)
+	if err != nil || len(queued) == 0 {
+		return nil, err
+	}
+	for i := range current {
+		if top, err := e.isStackTop(ctx, &current[i]); err != nil || top {
+			return nil, err
+		}
+	}
+	var out []pg.QueueEntry
+	for i := range queued {
+		if queued[i].Priority != current[0].Priority {
+			break
+		}
+		top, err := e.isStackTop(ctx, &queued[i])
+		if err != nil {
+			return nil, err
+		}
+		if top {
+			break
+		}
+		out = append(out, queued[i])
+	}
+	return out, nil
 }
 
 // Build constructs the batch branch by merging current_ids onto the target

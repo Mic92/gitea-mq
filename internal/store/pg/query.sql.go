@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const appendBatchMembers = `-- name: AppendBatchMembers :exec
+UPDATE batches SET member_ids = member_ids || $1::bigint[], current_ids = current_ids || $1::bigint[]
+WHERE id = $2 AND state IN ('forming', 'testing')
+`
+
+type AppendBatchMembersParams struct {
+	Ids []int64 `json:"ids"`
+	ID  int64   `json:"id"`
+}
+
+func (q *Queries) AppendBatchMembers(ctx context.Context, arg AppendBatchMembersParams) error {
+	_, err := q.db.Exec(ctx, appendBatchMembers, arg.Ids, arg.ID)
+	return err
+}
+
 const cancelBatchesByRepo = `-- name: CancelBatchesByRepo :exec
 UPDATE batches SET state = 'cancelled'
 WHERE id IN (SELECT l.id FROM batches l WHERE l.repo_id = $1 AND l.state IN ('forming', 'testing') ORDER BY l.id FOR UPDATE)

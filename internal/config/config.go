@@ -31,6 +31,7 @@ type Config struct {
 	LabelPrefix         string
 	SkipQueueIfUpToDate bool
 	BatchMax            int
+	BatchJoinWindow     time.Duration
 	BisectMaxSteps      int
 	RefreshInterval     time.Duration
 	DiscoveryInterval   time.Duration
@@ -175,6 +176,10 @@ func Load() (*Config, error) {
 	}
 
 	cfg.BatchMax, err = parseInt("GITEA_MQ_BATCH_MAX", 1, 0)
+	if err != nil {
+		return nil, err
+	}
+	cfg.BatchJoinWindow, err = parseNonNegativeDuration("GITEA_MQ_BATCH_JOIN_WINDOW", 0)
 	if err != nil {
 		return nil, err
 	}
@@ -373,6 +378,23 @@ func parseDurationOrDefault(envKey string, defaultVal time.Duration) (time.Durat
 	}
 	if d <= 0 {
 		return 0, fmt.Errorf("%s: duration must be positive, got %v", envKey, d)
+	}
+	return d, nil
+}
+
+// parseNonNegativeDuration is parseDurationOrDefault for settings where 0
+// means off.
+func parseNonNegativeDuration(envKey string, defaultVal time.Duration) (time.Duration, error) {
+	s := os.Getenv(envKey)
+	if s == "" {
+		return defaultVal, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s: invalid duration %q: %w", envKey, s, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%s: duration must not be negative, got %v", envKey, d)
 	}
 	return d, nil
 }

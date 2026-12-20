@@ -64,6 +64,7 @@ func run() error {
 		"idle_poll_interval", cfg.IdlePollInterval,
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
+		"batch_join_window", cfg.BatchJoinWindow,
 	)
 
 	// Graceful shutdown context.
@@ -132,6 +133,7 @@ func run() error {
 		SuccessTimeout:      5 * time.Minute,
 		SkipQueueIfUpToDate: cfg.SkipQueueIfUpToDate,
 		BatchMax:            cfg.BatchMax,
+		BatchJoinWindow:     cfg.BatchJoinWindow,
 		BisectMaxSteps:      cfg.BisectMaxSteps,
 	})
 
