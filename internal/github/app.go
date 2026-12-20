@@ -33,6 +33,7 @@ type App struct {
 
 	mu          sync.Mutex
 	instClients map[int64]*gh.Client
+	instTokens  map[int64]*ghinstallation.Transport
 	repoInstall map[string]int64 // owner/name -> installation ID
 }
 
@@ -61,6 +62,7 @@ func NewApp(appID int64, privateKey []byte, baseURL string) (*App, error) {
 		atr:         atr,
 		appClient:   appClient,
 		instClients: map[int64]*gh.Client{},
+		instTokens:  map[int64]*ghinstallation.Transport{},
 		repoInstall: map[string]int64{},
 	}, nil
 }
@@ -103,8 +105,27 @@ func (a *App) installationClient(id int64) (*gh.Client, error) {
 
 	a.mu.Lock()
 	a.instClients[id] = c
+	a.instTokens[id] = itr
 	a.mu.Unlock()
 	return c, nil
+}
+
+// RepoToken returns a current installation token for the repository, for git
+// over HTTPS. ghinstallation refreshes it before it expires.
+func (a *App) RepoToken(ctx context.Context, owner, name string) (string, error) {
+	a.mu.Lock()
+	id, ok := a.repoInstall[owner+"/"+name]
+	a.mu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("github: no installation covers %s/%s", owner, name)
+	}
+	if _, err := a.installationClient(id); err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	itr := a.instTokens[id]
+	a.mu.Unlock()
+	return itr.Token(ctx)
 }
 
 // Refresh repopulates the repo→installation map from the App's current

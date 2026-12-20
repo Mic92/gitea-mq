@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Mic92/gitea-mq/internal/forge"
 	"github.com/Mic92/gitea-mq/internal/gitcache"
 	"github.com/Mic92/gitea-mq/internal/httpx"
 )
@@ -519,6 +520,12 @@ func (c *HTTPClient) StackMerges(ctx context.Context, owner, repo, base string, 
 		slog.Debug("stack-merge built", "branch", branch, "heads", len(heads), "tip", shortSHA(tip))
 	}
 	return tip, steps, nil
+}
+
+// BuildLinear builds branch as one commit per pick on top of base inside the
+// cached repo and pushes it once. See forge.LinearBuilder.
+func (c *HTTPClient) BuildLinear(ctx context.Context, owner, repo, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error) {
+	return c.gitCache.BuildLinearBranch(ctx, c.cloneURL(owner, repo), c.gitAuth, owner, repo, base, picks, branch)
 }
 
 // cloneURL returns the repo's plain HTTPS clone URL; authentication is

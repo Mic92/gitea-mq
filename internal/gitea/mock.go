@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
+
+	"github.com/Mic92/gitea-mq/internal/forge"
 )
 
 // MockCall records a single method call made to the mock client.
@@ -43,6 +45,7 @@ type MockClient struct {
 	CompareCommitsFn            func(ctx context.Context, owner, repo, base, head string) (*Compare, error)
 	MergeBranchesFn             func(ctx context.Context, owner, repo, base, head, branchName string) (*MergeResult, error)
 	StackMergesFn               func(ctx context.Context, owner, repo, base string, heads []string, branch string) (string, []StackStep, error)
+	BuildLinearFn               func(ctx context.Context, owner, repo, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error)
 	FastForwardRefFn            func(ctx context.Context, owner, repo, branch, sha string) error
 	EditIssueStateFn            func(ctx context.Context, owner, repo string, index int64, state string) error
 	ListBranchProtectionsFn     func(ctx context.Context, owner, repo string) ([]BranchProtection, error)
@@ -296,6 +299,14 @@ func (m *MockClient) MergeBranches(ctx context.Context, owner, repo, base, head,
 	}
 
 	return &MergeResult{SHA: "mock-merge-sha"}, nil
+}
+
+func (m *MockClient) BuildLinear(ctx context.Context, owner, repo, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error) {
+	m.record("BuildLinear", owner, repo, base, picks, branch)
+	if m.BuildLinearFn != nil {
+		return m.BuildLinearFn(ctx, owner, repo, base, picks, branch)
+	}
+	return "", nil, nil
 }
 
 func (m *MockClient) StackMerges(ctx context.Context, owner, repo, base string, heads []string, branch string) (string, []StackStep, error) {

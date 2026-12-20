@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	gh "github.com/google/go-github/v84/github"
 
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 )
 
 var (
@@ -23,21 +25,59 @@ var (
 	_ forge.StackResolver      = (*githubForge)(nil)
 	_ forge.MergeBlockerFinder = (*githubForge)(nil)
 	_ forge.MergeResulter      = (*githubForge)(nil)
+	_ forge.LinearBuilder      = (*githubForge)(nil)
 )
 
 type githubForge struct {
 	app       *App
 	htmlURL   string // https://github.com or GHES web root
+	gitURL    string // clone URL root; defaults to htmlURL
+	gitCache  *gitcache.Cache
 	checkRuns checkRunCache
 
 	asyncMerges sync.Map // "owner/name#n" -> UUID of the last merge-async request
 	labels      sync.Map
 }
 
+// Option configures NewForge.
+type Option func(*githubForge)
+
+// WithGitCache lets the forge build linear batch branches in cache.
+func WithGitCache(c *gitcache.Cache) Option {
+	return func(f *githubForge) { f.gitCache = c }
+}
+
+// WithGitURL overrides the clone URL root (<root>/<owner>/<name>.git), which
+// defaults to the web root. Tests point it at local bare repositories.
+func WithGitURL(root string) Option {
+	return func(f *githubForge) { f.gitURL = root }
+}
+
 // NewForge wraps a GitHub App as a forge. htmlURL is the user-facing web root
 // (distinct from the API base URL); empty defaults to github.com.
-func NewForge(app *App, htmlURL string) forge.Forge {
-	return &githubForge{app: app, htmlURL: cmp.Or(htmlURL, "https://github.com")}
+func NewForge(app *App, htmlURL string, opts ...Option) forge.Forge {
+	f := &githubForge{app: app, htmlURL: cmp.Or(htmlURL, "https://github.com")}
+	for _, o := range opts {
+		o(f)
+	}
+	f.gitURL = cmp.Or(f.gitURL, f.htmlURL)
+	return f
+}
+
+// BuildLinear builds the batch branch in the git cache and pushes it once,
+// authenticated as the App installation.
+func (f *githubForge) BuildLinear(ctx context.Context, owner, name, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error) {
+	if f.gitCache == nil {
+		return "", nil, errors.New("github: linear batches need a git cache (WithGitCache)")
+	}
+	token, err := f.app.RepoToken(ctx, owner, name)
+	if err != nil {
+		return "", nil, fmt.Errorf("installation token for %s/%s: %w", owner, name, err)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	auth := &gitcache.Auth{Prefix: f.gitURL + "/", Header: "Authorization: Basic " + basic, Secret: token}
+	url := fmt.Sprintf("%s/%s/%s.git", f.gitURL, owner, name)
+	return f.gitCache.BuildLinearBranch(ctx, url, auth, owner, name, base, picks, branch)
 }
 
 func (f *githubForge) Kind() forge.Kind { return forge.KindGithub }

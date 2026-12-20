@@ -40,6 +40,23 @@ type MergeStacker interface {
 	StackMerges(ctx context.Context, owner, repo, base string, heads []string, branch string) (tip string, steps []MergeStep, err error)
 }
 
+// Pick is one PR replayed onto a linear batch branch.
+type Pick struct {
+	Head   string
+	Number int64
+	Title  string
+}
+
+// LinearBuilder is optionally implemented by forges that can build a batch
+// branch as one commit per PR on top of base, with no merge commits, pushed
+// once. A PR of one commit keeps its author, date and message; a longer one is
+// squashed under its title. Per-PR outcomes are in steps; err is a
+// whole-operation failure, *PushDeniedError when the forge refused the pushed
+// commits (e.g. a token without permission for a file they touch).
+type LinearBuilder interface {
+	BuildLinear(ctx context.Context, owner, repo, base string, picks []Pick, branch string) (tip string, steps []MergeStep, err error)
+}
+
 func (e *PushDeniedError) Error() string {
 	return fmt.Sprintf("forge: push to %s denied: %s", e.Branch, e.Message)
 }

@@ -82,6 +82,7 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_PRIORITY_LABEL` | no | - | PRs carrying this label are tested ahead of unlabelled ones, without interrupting running tests |
 | `GITEA_MQ_LABEL_PREFIX` | no | `mq/` | Prefix of the queue state labels set on PRs (see [Queue labels](#queue-labels)); set to `none` to disable |
 | `GITEA_MQ_BATCH_MAX` | no | `1` | Max PRs tested together as one batch. `1` = batching off (legacy behaviour). `0` = everything currently queued |
+| `GITEA_MQ_BATCH_LINEAR` | no | `false` | Build each batch as one commit per PR on the target tip instead of merge commits, pushed once; the target gets linear history. Needs `GITEA_MQ_BATCH_MAX` ≠ 1. See [Linear history](#linear-history) |
 | `GITEA_MQ_BISECT_MAX_STEPS` | no | `0` | Cap on CI builds spent bisecting one batch. `0` = unlimited |
 | `GITEA_MQ_REFRESH_INTERVAL` | no | `10s` | Dashboard auto-refresh interval |
 | `GITEA_MQ_DISCOVERY_INTERVAL` | no | `5m` | How often to re-scan Gitea topics and GitHub installations |
@@ -97,6 +98,34 @@ red it bisects: split, retest the first half from the current target tip, land
 passing halves immediately, eject the failing singleton, then continue with the
 pending halves.
 
+### Linear history
+
+With `GITEA_MQ_BATCH_LINEAR=true`, gitea-mq builds the batch branch in its own
+git cache instead of through the forge's merge API: each PR, in queue order,
+is replayed onto the target tip as one commit whose only parent is the
+previous one (the three-way merge of the tip and the PR head, like a squash
+merge). A PR of one commit keeps its author, date and message; a longer PR is
+squashed under `<title> (#<n>)` with its commit subjects. The branch is pushed
+once, at the final SHA, so CI starts one run per build and the target never
+gets "Merge ... into gitea-mq/batch/N" commits. On green the target is
+fast-forwarded to exactly that tested SHA, as before.
+
+- A PR that conflicts with the tip or with an earlier PR in the batch is
+  removed with a comment; the others are built without it. Bisection rebuilds
+  each half the same way.
+- If the forge refuses the push (for a GitHub App this is typically a commit
+  touching `.github/workflows/` without the App's **Workflows: read and
+  write** permission), the batch is bisected until the PR it refuses is alone,
+  which is removed with the forge's message (`push_rejected`); the rest land.
+- The replayed commits are new, so the forge never sees the PR head on the
+  target: every landed PR is closed with a "Merged as `<sha>`" comment and
+  shows as closed, not merged.
+- Stacks keep the merge build and land through GitHub's stack merge.
+- `GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE` does not apply: the batch commit is
+  always rebuilt.
+- GitHub needs no extra setup beyond the permission above: git runs over
+  HTTPS with the App's installation token, in `GITEA_MQ_CACHE_DIR`.
+
 Trade-offs and prerequisites:
 
 - gitea-mq must be allowed to push to the protected target branch.
@@ -105,9 +134,9 @@ Trade-offs and prerequisites:
   - **Gitea**: add the API token's user to the branch protection's *push
     whitelist*. If you forget, every PR in the batch is removed with a comment
     naming the branch and the user to add.
-- Batched PRs land as **merge commits** regardless of the repo's configured
-  merge style. A single PR that already contains the target tip is landed
-  by fast-forwarding to its head (no merge commit, no extra CI run). Repos that mandate squash/rebase should leave `BATCH_MAX=1`.
+- Without `GITEA_MQ_BATCH_LINEAR`, batched PRs land as **merge commits**
+  regardless of the repo's configured merge style. A single PR that already contains the target tip is landed
+  by fast-forwarding to its head (no merge commit, no extra CI run). Repos that mandate squash/rebase should set `GITEA_MQ_BATCH_LINEAR=true` or leave `BATCH_MAX=1`.
 - A GitHub stack is tested alone and landed by GitHub's atomic stack merge
   instead of a fast-forward, which would leave every member above the bottom
   open. The repo's merge method decides the resulting commits.
@@ -327,9 +356,10 @@ batch gauges additionally carry the target `branch`.
 | `gitea_mq_queue_oldest_entry_timestamp_seconds{branch}` | gauge | Enqueue time of the oldest entry (only while the branch queue is non-empty) |
 | `gitea_mq_live_batches{branch,state}` | gauge | Live batches per target branch and `forming`/`testing` state |
 | `gitea_mq_prs_enqueued_total` | counter | PRs added to the queue |
-| `gitea_mq_prs_dequeued_total{reason}` | counter | PRs that left the queue: `merged`, `closed`, `retargeted`, `pushed`, `cancelled`, `draft`, `blocked`, `check_failed`, `timeout`, `success_timeout`, `conflict`, `error`, `not_landed` (the forge accepted a landing that never showed up), `not_mergeable` (a stack member was blocked before its merge) |
+| `gitea_mq_prs_dequeued_total{reason}` | counter | PRs that left the queue: `merged`, `closed`, `retargeted`, `pushed`, `cancelled`, `draft`, `blocked`, `check_failed`, `timeout`, `success_timeout`, `conflict`, `error`, `not_landed` (the forge accepted a landing that never showed up), `not_mergeable` (a stack member was blocked before its merge), `push_rejected` (the forge refused a linear batch push of this PR) |
 | `gitea_mq_merged_pr_queue_duration_seconds` | histogram | Enqueue-to-merge time for merged PRs |
 | `gitea_mq_batch_builds_total` | counter | Batch branches built, including bisection rebuilds |
+| `gitea_mq_batch_build_errors_total` | counter | Batch builds that failed as a whole (clone, fetch, push) and are retried on the next tick |
 
 Gauges are read from the database on each scrape. A branch appears once it has
 had an entry since startup and then reports 0 when drained. Counters and the

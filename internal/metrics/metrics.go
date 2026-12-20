@@ -42,6 +42,9 @@ const (
 	// ReasonNotMergeable: a stack member was blocked (unresolved threads,
 	// conflicts, missing review, draft) before its merge was attempted.
 	ReasonNotMergeable Reason = "not_mergeable"
+	// ReasonPushRejected: the forge refused the batch branch push of this PR
+	// alone (found by bisecting the batch), e.g. a missing token permission.
+	ReasonPushRejected Reason = "push_rejected"
 )
 
 var repoLabels = []string{"forge", "owner", "repo"}
@@ -71,6 +74,12 @@ var (
 		Name:      "batch_builds_total",
 		Help:      "Batch branches built for CI, including bisection rebuilds.",
 	}, repoLabels)
+
+	batchBuildErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "batch_build_errors_total",
+		Help:      "Batch builds that failed as a whole (clone, fetch, push) and are retried.",
+	}, repoLabels)
 )
 
 // Enqueued records a PR entering the queue.
@@ -86,6 +95,11 @@ func Dequeued(kind forge.Kind, owner, repo string, entry *pg.QueueEntry, reason 
 		mergedDuration.WithLabelValues(string(kind), owner, repo).
 			Observe(time.Since(entry.EnqueuedAt.Time).Seconds())
 	}
+}
+
+// BatchBuildFailed records a batch build that failed as a whole.
+func BatchBuildFailed(kind forge.Kind, owner, repo string) {
+	batchBuildErrors.WithLabelValues(string(kind), owner, repo).Inc()
 }
 
 // BatchBuilt records a batch branch build.
@@ -111,7 +125,7 @@ func Handler(stats StatsSource, repos RepoLister) http.Handler {
 	reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		enqueued, dequeued, mergedDuration, batchBuilds,
+		enqueued, dequeued, mergedDuration, batchBuilds, batchBuildErrors,
 		&stateCollector{stats: stats, repos: repos, seen: map[branchRef]struct{}{}},
 	)
 	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})

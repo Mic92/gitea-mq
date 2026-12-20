@@ -6,6 +6,8 @@ package gitea
 import (
 	"context"
 	"time"
+
+	"github.com/Mic92/gitea-mq/internal/forge"
 )
 
 // PR represents a pull request from the Gitea API.
@@ -256,6 +258,10 @@ type Client interface {
 	// StackMerges builds branch from base with each head merged on top in one
 	// clone. See HTTPClient.StackMerges.
 	StackMerges(ctx context.Context, owner, repo, base string, heads []string, branch string) (string, []StackStep, error)
+
+	// BuildLinear builds branch from base with one commit per pick in one
+	// clone and pushes it once. See forge.LinearBuilder.
+	BuildLinear(ctx context.Context, owner, repo, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error)
 
 	// FastForwardRef pushes sha to branch with a non-force refspec via git
 	// smart-HTTP (Gitea has no REST ref-update). Returns NotFastForwardError

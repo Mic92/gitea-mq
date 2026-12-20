@@ -35,6 +35,7 @@ type MockForge struct {
 	BranchSHAFn         func(ctx context.Context, owner, name, branch string) (string, error)
 	MergeBlockersFn     func(ctx context.Context, owner, name, base string, numbers []int64) (map[int64][]string, error)
 	LastMergeResultFn   func(ctx context.Context, owner, name string, number int64) (*MergeResult, error)
+	BuildLinearFn       func(ctx context.Context, owner, repo, base string, picks []Pick, branch string) (string, []MergeStep, error)
 	IsUpToDateFn        func(ctx context.Context, owner, name, base, headSHA string) (bool, error)
 	CancelAutoMergeFn   func(ctx context.Context, owner, name string, number int64) error
 	RemoveLabelFn       func(ctx context.Context, owner, name string, number int64, label string) error
@@ -58,6 +59,7 @@ var (
 	_ Labeler            = (*MockForge)(nil)
 	_ MergeBlockerFinder = (*MockForge)(nil)
 	_ MergeResulter      = (*MockForge)(nil)
+	_ LinearBuilder      = (*MockForge)(nil)
 )
 
 func (m *MockForge) RemoveLabel(ctx context.Context, owner, name string, number int64, label string) error {
@@ -237,6 +239,14 @@ func (m *MockForge) LastMergeResult(ctx context.Context, owner, name string, num
 		return m.LastMergeResultFn(ctx, owner, name, number)
 	}
 	return nil, nil
+}
+
+func (m *MockForge) BuildLinear(ctx context.Context, owner, repo, base string, picks []Pick, branch string) (string, []MergeStep, error) {
+	m.record("BuildLinear", owner, repo, base, picks, branch)
+	if m.BuildLinearFn != nil {
+		return m.BuildLinearFn(ctx, owner, repo, base, picks, branch)
+	}
+	return "", make([]MergeStep, len(picks)), nil
 }
 
 func (m *MockForge) IsUpToDate(ctx context.Context, owner, name, base, headSHA string) (bool, error) {

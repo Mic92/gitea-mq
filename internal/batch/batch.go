@@ -28,6 +28,10 @@ import (
 // remaining current members are ejected with an actionable error.
 const MaxFFRetries = 3
 
+// ErrNoLinearBuilder is returned by Build when Linear is set but the forge
+// cannot build linear batches.
+var ErrNoLinearBuilder = errors.New("batch: forge cannot build linear batches")
+
 // BranchPrefix is the namespace for batch merge branches.
 const BranchPrefix = merge.BranchPrefix + "batch/"
 
@@ -53,8 +57,12 @@ type Engine struct {
 	FallbackChecks []string
 	MergeLabel     string
 	// SkipIfUpToDate lands a single up-to-date PR by fast-forwarding to its
-	// head instead of building a batch branch.
+	// head instead of building a batch branch. Ignored when Linear.
 	SkipIfUpToDate bool
+	// Linear builds the batch branch as one commit per PR on the target tip
+	// (forge.LinearBuilder) instead of merge commits, so the target's history
+	// stays linear. Stacks keep the merge build: they land via the forge.
+	Linear bool
 
 	// MergedPoll controls ensureMergedOrClose. Defaults: 200ms × 50 = 10s.
 	MergedPollInterval time.Duration
@@ -225,6 +233,7 @@ func (e *Engine) Build(ctx context.Context, b *pg.Batch) error {
 	if err != nil {
 		return fmt.Errorf("resolve stacks: %w", err)
 	}
+	isStack := false
 	if len(entries) == 1 {
 		members, err := e.stackMembers(ctx, &entries[0])
 		if err != nil {
@@ -238,19 +247,33 @@ func (e *Engine) Build(ctx context.Context, b *pg.Batch) error {
 			b.CurrentIds = nil
 			return e.next(ctx, b)
 		}
+		isStack = len(members) >= 2
 	}
 
-	heads := make([]string, len(entries))
-	for i := range entries {
-		heads[i] = entries[i].PrHeadSha
+	var (
+		tip   string
+		steps []forge.MergeStep
+	)
+	if e.Linear && !isStack {
+		tip, steps, err = e.buildLinear(ctx, b.TargetBranch, entries, branch)
+	} else {
+		heads := make([]string, len(entries))
+		for i := range entries {
+			heads[i] = entries[i].PrHeadSha
+		}
+		tip, steps = e.headIfUpToDate(ctx, b.TargetBranch, heads)
+		if tip == "" {
+			tip, steps, err = e.stack(ctx, b.TargetBranch, heads, branch)
+		}
 	}
-	tip, steps := e.headIfUpToDate(ctx, b.TargetBranch, heads)
-	if tip == "" {
-		tip, steps, err = e.stack(ctx, b.TargetBranch, heads, branch)
+	if denied := (*forge.PushDeniedError)(nil); errors.As(err, &denied) {
+		return e.handlePushDenied(ctx, b, entries, denied)
 	}
 	if err != nil {
 		// Whole-operation failure (clone/push). Row stays forming;
 		// FormAndBuild retries on the next tick.
+		metrics.BatchBuildFailed(e.Forge.Kind(), e.Owner, e.Repo)
+		slog.Error("batch build failed", "batch", b.ID, "prs", prNumbers(entries), "error", err)
 		return fmt.Errorf("build batch branch: %w", err)
 	}
 
@@ -1001,6 +1024,42 @@ func (e *Engine) headIfUpToDate(ctx context.Context, base string, heads []string
 	return heads[0], []forge.MergeStep{{}}
 }
 
+// buildLinear builds the batch branch as one commit per entry, in queue order.
+func (e *Engine) buildLinear(ctx context.Context, base string, entries []pg.QueueEntry, branch string) (string, []forge.MergeStep, error) {
+	lb, ok := e.Forge.(forge.LinearBuilder)
+	if !ok {
+		return "", nil, fmt.Errorf("%w (%s)", ErrNoLinearBuilder, e.Forge.Kind())
+	}
+	picks := make([]forge.Pick, len(entries))
+	for i := range entries {
+		picks[i] = forge.Pick{Head: entries[i].PrHeadSha, Number: entries[i].PrNumber, Title: entries[i].PrTitle}
+	}
+	return lb.BuildLinear(ctx, e.Owner, e.Repo, base, picks, branch)
+}
+
+// handlePushDenied bisects a batch whose branch push the forge refused, as a
+// red build is bisected, until the PR it refuses is alone and ejected. A
+// refusal that is not about one PR thus ejects them one by one, loudly,
+// instead of stalling the queue on retries.
+func (e *Engine) handlePushDenied(ctx context.Context, b *pg.Batch, entries []pg.QueueEntry, denied *forge.PushDeniedError) error {
+	if len(entries) == 1 {
+		e.eject(ctx, b, &entries[0], metrics.ReasonPushRejected, pg.CheckStateError, "Forge refused the batch push",
+			fmt.Sprintf("❌ Removed from merge queue: the forge refused the push of `%s` with this PR on it:\n\n```\n%s\n```\n\n"+
+				"If it names a missing permission (for example `workflows` for a GitHub App), grant it to gitea-mq, then re-schedule.",
+				denied.Branch, denied.Message))
+		b.CurrentIds = nil
+		return e.next(ctx, b)
+	}
+	mid := len(entries) / 2
+	left, right := ids(entries[:mid]), ids(entries[mid:])
+	b.Pending = append(loadPending(b.Pending), right).bytes()
+	b.CurrentIds = left
+	logutil.WarnIfErr(e.Queue.ClearMergeBranch(ctx, right), "clear merge branch failed", "batch", b.ID)
+	slog.Warn("batch push refused; bisecting", "batch", b.ID, "prs", prNumbers(entries),
+		"left", len(left), "right", len(right), "reason", denied.Message)
+	return e.rebuild(ctx, b)
+}
+
 // stack builds the batch branch, preferring a forge-native MergeStacker when
 // available so Gitea uses one clone for the whole stack.
 func (e *Engine) stack(ctx context.Context, base string, heads []string, branch string) (string, []forge.MergeStep, error) {
@@ -1109,7 +1168,9 @@ func (e *Engine) ejectCurrent(ctx context.Context, b *pg.Batch, reason metrics.R
 // comment carrying the landing SHA. The forge's merge endpoint is never
 // called: that could mint a second merge commit on top of the tested SHA.
 func (e *Engine) ensureMergedOrClose(ctx context.Context, ent *pg.QueueEntry, sha string, batchID int64) {
-	if e.waitMerged(ctx, ent.PrNumber, cmp.Or(e.MergedPollInterval, 200*time.Millisecond), cmp.Or(e.MergedPollAttempts, 50)) {
+	// A linear batch replays each PR, so its head never reaches the target
+	// and the forge never marks it merged.
+	if !e.Linear && e.waitMerged(ctx, ent.PrNumber, cmp.Or(e.MergedPollInterval, 200*time.Millisecond), cmp.Or(e.MergedPollAttempts, 50)) {
 		return
 	}
 	if ctx.Err() != nil {

@@ -300,3 +300,21 @@ func TestLoad_SecretFromFile(t *testing.T) {
 		t.Errorf("Token = %q, want tok", cfg.Gitea.Token)
 	}
 }
+
+func TestLoad_BatchLinear(t *testing.T) {
+	setEnv(t, giteaEnv)
+	t.Setenv("GITEA_MQ_BATCH_MAX", "5")
+	cfg, err := Load()
+	if err != nil || cfg.BatchLinear {
+		t.Fatalf("default BatchLinear = %v, err %v", cfg.BatchLinear, err)
+	}
+	t.Setenv("GITEA_MQ_BATCH_LINEAR", "true")
+	if cfg, err = Load(); err != nil || !cfg.BatchLinear {
+		t.Fatalf("BatchLinear = %v, err %v", cfg.BatchLinear, err)
+	}
+	// Linear history is built by the batch engine only.
+	t.Setenv("GITEA_MQ_BATCH_MAX", "1")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "GITEA_MQ_BATCH_LINEAR") {
+		t.Fatalf("BATCH_MAX=1 with linear: err = %v", err)
+	}
+}

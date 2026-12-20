@@ -38,8 +38,14 @@ func NewForge(client Client, baseURL string) forge.Forge {
 var (
 	_ forge.Forge              = (*giteaForge)(nil)
 	_ forge.MergeStacker       = (*giteaForge)(nil)
+	_ forge.LinearBuilder      = (*giteaForge)(nil)
 	_ forge.DependencyResolver = (*giteaForge)(nil)
 )
+
+// BuildLinear builds a linear batch branch in one clone.
+func (f *giteaForge) BuildLinear(ctx context.Context, owner, repo, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error) {
+	return f.client.BuildLinear(ctx, owner, repo, base, picks, branch)
+}
 
 // StackMerges builds the batch branch in one clone instead of one per member.
 func (f *giteaForge) StackMerges(ctx context.Context, owner, repo, base string, heads []string, branch string) (string, []forge.MergeStep, error) {

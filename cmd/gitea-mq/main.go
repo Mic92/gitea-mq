@@ -65,6 +65,7 @@ func run() error {
 		"idle_poll_interval", cfg.IdlePollInterval,
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
+		"batch_linear", cfg.BatchLinear,
 	)
 
 	// Graceful shutdown context.
@@ -111,7 +112,7 @@ func run() error {
 		if err := app.SyncHookConfig(ctx, cfg.ExternalURL, cfg.Github.WebhookSecret); err != nil {
 			slog.Warn("github: sync app webhook config failed", "err", err)
 		}
-		forges.Register(github.NewForge(app, ""))
+		forges.Register(github.NewForge(app, "", github.WithGitCache(gitCache)))
 		discSources = append(discSources, discovery.Source{
 			Kind: forge.KindGithub,
 			List: github.InstallationSource(app),
@@ -134,6 +135,7 @@ func run() error {
 		SuccessTimeout:      5 * time.Minute,
 		SkipQueueIfUpToDate: cfg.SkipQueueIfUpToDate,
 		BatchMax:            cfg.BatchMax,
+		BatchLinear:         cfg.BatchLinear,
 		BisectMaxSteps:      cfg.BisectMaxSteps,
 	})
 

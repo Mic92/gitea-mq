@@ -30,11 +30,20 @@ func (noStats) LiveBatchStats(context.Context) ([]pg.LiveBatchStatsRow, error) {
 // dequeued scrapes the prs_dequeued_total counter for org/app and reason.
 func dequeued(t *testing.T, reason metrics.Reason) float64 {
 	t.Helper()
+	return scrapeCounter(t, `gitea_mq_prs_dequeued_total{forge="gitea",owner="org",reason="`+string(reason)+`",repo="app"} `)
+}
+
+// buildErrors scrapes the batch_build_errors_total counter for org/app.
+func buildErrors(t *testing.T) float64 {
+	t.Helper()
+	return scrapeCounter(t, `gitea_mq_batch_build_errors_total{forge="gitea",owner="org",repo="app"} `)
+}
+
+func scrapeCounter(t *testing.T, want string) float64 {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	metrics.Handler(noStats{}, noStats{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	body := rec.Body.String()
-	want := `gitea_mq_prs_dequeued_total{forge="gitea",owner="org",reason="` + string(reason) + `",repo="app"} `
-	sc := bufio.NewScanner(strings.NewReader(body))
+	sc := bufio.NewScanner(strings.NewReader(rec.Body.String()))
 	for sc.Scan() {
 		if v, ok := strings.CutPrefix(sc.Text(), want); ok {
 			n, err := strconv.ParseFloat(v, 64)
