@@ -11,11 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 	"github.com/Mic92/gitea-mq/internal/httpx"
 )
 
@@ -24,7 +23,8 @@ type HTTPClient struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
-	gitCache   *gitCache
+	gitCache   *gitcache.Cache
+	gitAuth    *gitcache.Auth
 }
 
 // NewHTTPClient creates a new HTTP-based Gitea API client.
@@ -37,25 +37,19 @@ func NewHTTPClient(baseURL, token string) *HTTPClient {
 			Timeout:   httpx.DefaultTimeout,
 		},
 	}
-	// Git auth via extraHeader; see gitcache.go for why.
-	var authFlags []string
+	// Git auth via extraHeader; see the gitcache package for why.
 	if token != "" {
-		authFlags = []string{"-c", "http." + c.baseURL + "/.extraheader=Authorization: token " + token}
+		c.gitAuth = &gitcache.Auth{Prefix: c.baseURL + "/", Header: "Authorization: token " + token, Secret: token}
 	}
-	c.gitCache = newGitCache(filepath.Join(os.TempDir(), "gitea-mq-cache"), authFlags, c.redact)
+	c.gitCache = gitcache.New(filepath.Join(os.TempDir(), "gitea-mq-cache"))
 	return c
 }
 
-// SetGitCacheDir points the persistent git cache at dir. Call before any
-// merge/push operation; the default is a directory under os.TempDir().
-func (c *HTTPClient) SetGitCacheDir(dir string) {
-	c.gitCache.baseDir = dir
-}
-
-// CleanupGitCache removes cached repositories not used within maxAge, e.g.
-// repositories removed from the configuration. Call at startup.
-func (c *HTTPClient) CleanupGitCache(maxAge time.Duration) {
-	c.gitCache.cleanupStale(maxAge)
+// SetGitCache makes the client build merge branches in cache, which may be
+// shared with other forges. Call before any merge/push operation; the default
+// is a private cache under os.TempDir().
+func (c *HTTPClient) SetGitCache(cache *gitcache.Cache) {
+	c.gitCache = cache
 }
 
 // do executes an HTTP request with authentication and returns the response.
@@ -453,8 +447,8 @@ func (c *HTTPClient) redact(s string) string {
 func (c *HTTPClient) MergeBranches(ctx context.Context, owner, repo, base, head, branchName string) (*MergeResult, error) {
 	refs := []string{"+refs/heads/" + base + ":refs/heads/" + base, head}
 	var result *MergeResult
-	err := c.gitCache.withRepo(ctx, c.cloneURL(owner, repo), owner, repo, refs, func(run gitRunFunc) error {
-		sha, conflictOut, err := mergeCommit(run, "refs/heads/"+base, head, "mq: merge "+head+" into "+base)
+	err := c.gitCache.WithRepo(ctx, c.cloneURL(owner, repo), c.gitAuth, owner, repo, refs, func(run gitcache.Run) error {
+		sha, conflictOut, err := gitcache.MergeCommit(run, "refs/heads/"+base, head, "mq: merge "+head+" into "+base)
 		if err != nil {
 			return fmt.Errorf("merge: %w", err)
 		}
@@ -474,39 +468,6 @@ func (c *HTTPClient) MergeBranches(ctx context.Context, owner, repo, base, head,
 	return result, nil
 }
 
-// gitRunFunc executes one git command inside the cached repository.
-type gitRunFunc = func(args ...string) (string, error)
-
-// mergeCommit merges head into base in-memory (merge-tree + commit-tree) and
-// returns the merge commit SHA; a conflict returns an empty SHA plus
-// merge-tree's report. A merge commit is created even when fast-forward would
-// be possible, so CI always sees the combined result (like merge --no-ff).
-func mergeCommit(run gitRunFunc, base, head, msg string) (sha, conflictOut string, err error) {
-	out, err := run("merge-tree", "--write-tree", base, head)
-	if err != nil {
-		// merge-tree exits 1 on content conflicts and >1 on real errors.
-		if gitExitCode(err) == 1 {
-			return "", out, nil
-		}
-		return "", "", err
-	}
-	tree := strings.TrimSpace(out)
-	commit, err := run("commit-tree", tree, "-p", base, "-p", head, "-m", msg)
-	if err != nil {
-		return "", "", err
-	}
-	return strings.TrimSpace(commit), "", nil
-}
-
-// gitExitCode extracts the git process exit code from a runner error, or -1.
-func gitExitCode(err error) int {
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return ee.ExitCode()
-	}
-	return -1
-}
-
 // StackStep is the per-head outcome of StackMerges.
 type StackStep struct {
 	Conflict bool
@@ -522,7 +483,7 @@ func (c *HTTPClient) StackMerges(ctx context.Context, owner, repo, base string, 
 	steps := make([]StackStep, len(heads))
 	refs := []string{"+refs/heads/" + base + ":refs/heads/" + base}
 	var tip string
-	err := c.gitCache.withRepo(ctx, c.cloneURL(owner, repo), owner, repo, refs, func(run gitRunFunc) error {
+	err := c.gitCache.WithRepo(ctx, c.cloneURL(owner, repo), c.gitAuth, owner, repo, refs, func(run gitcache.Run) error {
 		current := "refs/heads/" + base
 		for i, head := range heads {
 			// Heads are fetched one by one so a vanished head SHA fails only
@@ -531,7 +492,7 @@ func (c *HTTPClient) StackMerges(ctx context.Context, owner, repo, base string, 
 				steps[i].Err = fmt.Errorf("fetch %s: %w", shortSHA(head), err)
 				continue
 			}
-			sha, _, err := mergeCommit(run, current, head,
+			sha, _, err := gitcache.MergeCommit(run, current, head,
 				fmt.Sprintf("mq: merge %s into %s", shortSHA(head), base))
 			if err != nil {
 				steps[i].Err = fmt.Errorf("merge %s: %w", shortSHA(head), err)
@@ -572,7 +533,7 @@ func (c *HTTPClient) cloneURL(owner, repo string) string {
 // the push pack itself is empty because the server already has sha.
 func (c *HTTPClient) FastForwardRef(ctx context.Context, owner, repo, branch, sha string) error {
 	refs := []string{"+refs/heads/" + branch + ":refs/heads/" + branch, sha}
-	return c.gitCache.withRepo(ctx, c.cloneURL(owner, repo), owner, repo, refs, func(run gitRunFunc) error {
+	return c.gitCache.WithRepo(ctx, c.cloneURL(owner, repo), c.gitAuth, owner, repo, refs, func(run gitcache.Run) error {
 		out, err := run("push", "--porcelain", "origin", sha+":refs/heads/"+branch)
 		if err == nil {
 			return nil
@@ -587,17 +548,7 @@ func (c *HTTPClient) FastForwardRef(ctx context.Context, owner, repo, branch, sh
 // carries the server hook's message, i.e. branch protection denied the push.
 // Output without a rejection line stays a generic error.
 func classifyPushFailure(branch, sha, out string, err error) error {
-	for line := range strings.Lines(out) {
-		flag, rest, ok := strings.Cut(line, "\t")
-		if !ok || flag != "!" {
-			continue
-		}
-		_, result, ok := strings.Cut(rest, "\t")
-		if !ok {
-			continue
-		}
-		summary, reason, _ := strings.Cut(strings.TrimSpace(result), " (")
-		reason = strings.TrimSuffix(reason, ")")
+	if summary, reason, ok := gitcache.PushRejection(out); ok {
 		if summary == "[remote rejected]" {
 			return &ProtectedBranchError{Branch: branch, Message: reason}
 		}
