@@ -157,7 +157,7 @@ func TestForge_GetCheckStates_PrefersLatestRunForContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCheckStates: %v", err)
 	}
-	if got["ci/build"].State != pg.CheckStateSuccess || got["ci/build"].TargetURL != "https://ci/latest" {
+	if got["ci/build"].State != pg.CheckStateSuccess || got["ci/build"].TargetURL != "https://ci/latest" || got["ci/build"].RunID != 2 {
 		t.Errorf("ci/build = %+v, want latest successful run", got["ci/build"])
 	}
 }

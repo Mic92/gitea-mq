@@ -204,6 +204,7 @@ func (f *githubForge) GetCheckStates(ctx context.Context, owner, name, sha strin
 			State:       CheckRunToState(cr.GetStatus(), cr.GetConclusion()),
 			Description: cr.GetOutput().GetSummary(),
 			TargetURL:   cr.GetDetailsURL(),
+			RunID:       cr.GetID(),
 		}
 	}
 

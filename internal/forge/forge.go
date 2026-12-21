@@ -225,6 +225,8 @@ type Check struct {
 	State       CheckState
 	Description string
 	TargetURL   string
+	// RunID is the GitHub check run ID; zero for commit statuses.
+	RunID int64
 }
 
 // SetupConfig holds inputs to EnsureRepoSetup.
