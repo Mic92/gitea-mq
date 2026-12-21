@@ -185,6 +185,14 @@ func ResolveStack(ctx context.Context, f Forge, owner, name string, number int64
 	return sr.ResolveStack(ctx, owner, name, number)
 }
 
+// RefKeeper is optional. See batch.RunRef.
+type RefKeeper interface {
+	SetRef(ctx context.Context, owner, name, ref, sha string) error
+	// A missing ref is not an error.
+	DeleteRef(ctx context.Context, owner, name, ref string) error
+	ListRefs(ctx context.Context, owner, name, prefix string) (map[string]string, error)
+}
+
 // CancelMergeIntent withdraws whatever signal put the PR into the queue:
 // forge-native automerge and, when configured, the merge label.
 func CancelMergeIntent(ctx context.Context, f Forge, owner, name string, number int64, mergeLabel string) error {

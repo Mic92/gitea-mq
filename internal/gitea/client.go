@@ -259,6 +259,11 @@ type Client interface {
 	// when branch protection denies the push.
 	FastForwardRef(ctx context.Context, owner, repo, branch, sha string) error
 
+	// See forge.RefKeeper.
+	SetRef(ctx context.Context, owner, repo, ref, sha string) error
+	DeleteRef(ctx context.Context, owner, repo, ref string) error
+	ListRefs(ctx context.Context, owner, repo, prefix string) (map[string]string, error)
+
 	// EditIssueState sets the state ("open"/"closed") of an issue or PR.
 	// PATCH /repos/{owner}/{repo}/issues/{index}
 	EditIssueState(ctx context.Context, owner, repo string, index int64, state string) error

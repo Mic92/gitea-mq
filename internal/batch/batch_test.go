@@ -798,3 +798,104 @@ func TestApplyCheck_LateCheckAfterLandingAddsNoMirror(t *testing.T) {
 		}
 	}
 }
+
+func refKeeper(f *fakeForge) map[string]string {
+	refs := map[string]string{}
+	f.SetRefFn = func(_ context.Context, _, _, ref, sha string) error {
+		refs[ref] = sha
+		return nil
+	}
+	f.DeleteRefFn = func(_ context.Context, _, _, ref string) error {
+		delete(refs, ref)
+		return nil
+	}
+	f.ListRefsFn = func(_ context.Context, _, _, prefix string) (map[string]string, error) {
+		out := map[string]string{}
+		for ref, sha := range refs {
+			if strings.HasPrefix(ref, prefix) {
+				out[ref] = sha
+			}
+		}
+		return out, nil
+	}
+	return refs
+}
+
+// The run of an earlier build may not have started yet.
+func TestRunRef_KeptUntilBatchDone(t *testing.T) {
+	e, f, _, ctx := setup(t, 10, 20)
+	refs := refKeeper(f)
+
+	b, err := e.FormAndBuild(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := b.BranchSha.String
+	if refs[batch.RunRef(b.ID, first)] != first {
+		t.Fatalf("build did not pin %q: %v", first, refs)
+	}
+	if len(refs) != 1 {
+		t.Fatalf("build pinned %d refs, want 1: %v", len(refs), refs)
+	}
+
+	if err := e.HandleFail(ctx, b, "ci", ""); err != nil {
+		t.Fatal(err)
+	}
+	second := b.BranchSha.String
+	if second == first {
+		t.Fatal("rebuild produced the same tip")
+	}
+	if refs[batch.RunRef(b.ID, first)] != first {
+		t.Fatalf("rebuild dropped the previous pin: %v", refs)
+	}
+	if refs[batch.RunRef(b.ID, second)] != second {
+		t.Fatalf("rebuild did not pin %q: %v", second, refs)
+	}
+
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	third := b.BranchSha.String
+	if _, ok := refs[batch.RunRef(b.ID, third)]; !ok {
+		t.Fatalf("next build did not pin %q: %v", third, refs)
+	}
+	if _, ok := refs[batch.RunRef(b.ID, first)]; !ok {
+		t.Fatalf("previous pin dropped before the batch ended: %v", refs)
+	}
+	if _, ok := refs[batch.RunRef(b.ID, second)]; !ok {
+		t.Fatalf("previous pin dropped before the batch ended: %v", refs)
+	}
+
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if b.State != pg.BatchStateDone {
+		t.Fatalf("expected done, got %+v", b)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("pins left after the batch ended: %v", refs)
+	}
+}
+
+func TestRunRef_StartupDropsOnlyFinished(t *testing.T) {
+	e, f, _, ctx := setup(t, 10)
+	refs := refKeeper(f)
+
+	b, err := e.FormAndBuild(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := batch.RunRef(b.ID, b.BranchSha.String)
+	dead := batch.RunRef(b.ID+100, "0123456789abcdef0123456789abcdef01234567")
+	refs[dead] = "0123456789abcdef0123456789abcdef01234567"
+
+	if err := e.ReconcileLive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := refs[live]; !ok {
+		t.Fatalf("live batch's pin dropped: %v", refs)
+	}
+	if _, ok := refs[dead]; ok {
+		t.Fatalf("stale pin kept across restart: %v", refs)
+	}
+}
