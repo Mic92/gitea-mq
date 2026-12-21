@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,7 @@ func TestLoad_GithubOnlyOK(t *testing.T) {
 		"GITEA_MQ_GITHUB_PRIVATE_KEY":    "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----",
 		"GITEA_MQ_GITHUB_WEBHOOK_SECRET": "ghsecret",
 		"GITEA_MQ_GITHUB_REPOS":          "org/app",
+		"GITEA_MQ_GITHUB_ALLOWED_OWNERS": "org, other",
 	}))
 
 	cfg, err := Load()
@@ -168,6 +170,9 @@ func TestLoad_GithubOnlyOK(t *testing.T) {
 	}
 	if len(cfg.Github.Repos) != 1 || cfg.Github.Repos[0].Forge != forge.KindGithub {
 		t.Errorf("Github.Repos = %+v, want one github ref", cfg.Github.Repos)
+	}
+	if !slices.Equal(cfg.Github.AllowedOwners, []string{"org", "other"}) {
+		t.Errorf("Github.AllowedOwners = %v", cfg.Github.AllowedOwners)
 	}
 	// PollInterval inherits the global default.
 	if cfg.Github.PollInterval != 30*time.Second {

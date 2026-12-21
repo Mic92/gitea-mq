@@ -68,6 +68,7 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_GITHUB_PRIVATE_KEY` / `_FILE` | github | - | PEM-encoded App private key, or path to a file containing it |
 | `GITEA_MQ_GITHUB_WEBHOOK_SECRET` / `_FILE` | github | - | Webhook secret configured on the GitHub App |
 | `GITEA_MQ_GITHUB_REPOS` | no | - | Comma-separated `owner/repo` list of GitHub repos to manage in addition to all repos the App is installed on |
+| `GITEA_MQ_GITHUB_ALLOWED_OWNERS` | no | - | Comma-separated users and orgs whose repos are managed. Set this when the App is public, since anyone can install it then. Empty manages every installation |
 | `GITEA_MQ_GITHUB_POLL_INTERVAL` | no | `GITEA_MQ_POLL_INTERVAL` | Override the reconcile poll interval for GitHub (its rate limit is much higher) |
 | `GITEA_MQ_DATABASE_URL` / `_FILE` | yes | - | PostgreSQL connection string |
 | `GITEA_MQ_LISTEN_ADDR` | no | `:8080` | HTTP listen address |
@@ -186,6 +187,10 @@ registering the App. Install the App on the orgs/repos you want managed;
 gitea-mq picks up every installation automatically. `GITEA_MQ_GITHUB_REPOS` is
 optional and additive: listed repos stay managed even if the installation is
 later removed.
+
+A private App can only be installed on the account that owns it. To use one
+App for several accounts, make it public and set
+`GITEA_MQ_GITHUB_ALLOWED_OWNERS`. Installations by anyone else are ignored.
 
 ## Queue labels
 
@@ -396,6 +401,7 @@ Real-world deployments:
 | `github.privateKeyFile` | path | - | File containing the GitHub App private key (PEM) |
 | `github.webhookSecretFile` | path | - | File containing the GitHub App webhook secret |
 | `github.repos` | list of strings | `[]` | GitHub repos in addition to all installations |
+| `github.allowedOwners` | list of strings | `[]` | Users and orgs whose repos are managed; empty manages every installation |
 | `github.pollInterval` | string or null | `null` | Override poll interval for GitHub |
 | `repos` | list of strings | `[]` | Repos to manage (`owner/name`); optional when `topic` is set |
 | `topic` | string or null | `null` | Discover repos by Gitea topic |

@@ -72,6 +72,12 @@ in
         default = [ ];
         description = "GitHub repos to manage in addition to all repos the App is installed on.";
       };
+      allowedOwners = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "my-org" ];
+        description = "Users and orgs whose repos are managed. Set this when the App is public, since anyone can install it then. Empty manages every installation.";
+      };
       pollInterval = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
@@ -318,6 +324,9 @@ in
         }
         // lib.optionalAttrs (cfg.github.repos != [ ]) {
           GITEA_MQ_GITHUB_REPOS = lib.concatStringsSep "," cfg.github.repos;
+        }
+        // lib.optionalAttrs (cfg.github.allowedOwners != [ ]) {
+          GITEA_MQ_GITHUB_ALLOWED_OWNERS = lib.concatStringsSep "," cfg.github.allowedOwners;
         }
         // lib.optionalAttrs (cfg.github.pollInterval != null) {
           GITEA_MQ_GITHUB_POLL_INTERVAL = cfg.github.pollInterval;

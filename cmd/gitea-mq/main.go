@@ -101,6 +101,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("init github app: %w", err)
 		}
+		app.AllowOwners(cfg.Github.AllowedOwners)
 		// Populate the installation→repo map before any forge call so the
 		// initial registry.Add for explicit repos can resolve a client.
 		if err := app.Refresh(ctx); err != nil {

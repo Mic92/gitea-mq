@@ -34,6 +34,8 @@ type App struct {
 	mu          sync.Mutex
 	instClients map[int64]*gh.Client
 	repoInstall map[string]int64 // owner/name -> installation ID
+	// Lower-cased. Empty allows every owner.
+	allowedOwners map[string]bool
 }
 
 // NewApp constructs an App. baseURL must be the REST root (e.g.
@@ -76,6 +78,16 @@ func newClient(hc *http.Client, baseURL string) (*gh.Client, error) {
 }
 
 func (a *App) AppID() int64 { return a.appID }
+
+// AllowOwners restricts the App to repos of these users and orgs. A public
+// App can be installed by anyone, so installation alone authorizes nothing
+// then. Call before the first Refresh.
+func (a *App) AllowOwners(owners []string) {
+	a.allowedOwners = map[string]bool{}
+	for _, o := range owners {
+		a.allowedOwners[strings.ToLower(o)] = true
+	}
+}
 
 // graphqlURL derives the GraphQL endpoint from the REST base. github.com and
 // GHES place it differently relative to the REST root.
@@ -124,6 +136,10 @@ func (a *App) Refresh(ctx context.Context) error {
 		for repo, err := range ic.Apps.ListReposIter(ctx, &gh.ListOptions{PerPage: 100}) {
 			if err != nil {
 				return fmt.Errorf("list repos for installation %d: %w", inst.GetID(), err)
+			}
+			owner := strings.ToLower(repo.GetOwner().GetLogin())
+			if len(a.allowedOwners) > 0 && !a.allowedOwners[owner] {
+				continue
 			}
 			repoInstall[repo.GetFullName()] = inst.GetID()
 		}

@@ -52,6 +52,9 @@ type GithubConfig struct {
 	PrivateKey    []byte
 	WebhookSecret string
 	Repos         []forge.RepoRef
+	// AllowedOwners limits the App to repos of these users and orgs.
+	// Empty manages every installation.
+	AllowedOwners []string
 	// PollInterval defaults to Config.PollInterval; override via
 	// GITEA_MQ_GITHUB_POLL_INTERVAL when GitHub's higher rate limit
 	// warrants a different cadence.
@@ -276,6 +279,11 @@ func loadGithub(missing *[]string) (*GithubConfig, error) {
 		gc.Repos, err = parseRepos(reposStr, forge.KindGithub)
 		if err != nil {
 			return nil, fmt.Errorf("GITEA_MQ_GITHUB_REPOS: %w", err)
+		}
+	}
+	for owner := range strings.SplitSeq(os.Getenv("GITEA_MQ_GITHUB_ALLOWED_OWNERS"), ",") {
+		if owner = strings.TrimSpace(owner); owner != "" {
+			gc.AllowedOwners = append(gc.AllowedOwners, owner)
 		}
 	}
 	return gc, nil

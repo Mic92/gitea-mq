@@ -63,6 +63,34 @@ func TestApp_RefreshRoutesByInstallation(t *testing.T) {
 	}
 }
 
+// A public App can be installed by anyone. Only allowed owners are managed.
+func TestApp_RefreshSkipsOwnersNotAllowed(t *testing.T) {
+	srv := ghfake.New()
+	defer srv.Close()
+
+	srv.AddRepo("orgA", "app")
+	srv.AddRepo("stranger", "repo")
+	srv.AddInstallation(100, "orgA/app")
+	srv.AddInstallation(200, "stranger/repo")
+
+	app, err := githubpkg.NewApp(1, testutil.GithubAppKey(), srv.URL+"/api/v3")
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.AllowOwners([]string{"ORGa"})
+	if err := app.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	want := []forge.RepoRef{{Forge: forge.KindGithub, Owner: "orgA", Name: "app"}}
+	if repos := app.Repos(); !slices.Equal(repos, want) {
+		t.Fatalf("Repos() = %v", repos)
+	}
+	if _, err := app.ClientForRepo("stranger", "repo"); err == nil {
+		t.Error("expected error for an owner that is not allowed")
+	}
+}
+
 func TestApp_SyncHookConfig(t *testing.T) {
 	srv := ghfake.New()
 	defer srv.Close()
