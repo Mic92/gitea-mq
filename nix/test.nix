@@ -220,7 +220,8 @@ pkgs.testers.runNixOSTest {
     pr_sha = pr["head"]["sha"]
 
     # Schedule automerge ("merge when checks succeed").
-    machine.succeed(
+    # Forgejo answers 405 until it has checked a new PR for conflicts.
+    machine.wait_until_succeeds(
         f"curl -sf -X POST 'http://localhost:3000/api/v1/repos/testuser/testrepo/pulls/{pr_number}/merge' "
         f"-H 'Authorization: token {token}' "
         f"-H 'Content-Type: application/json' "
