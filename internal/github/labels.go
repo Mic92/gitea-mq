@@ -88,3 +88,18 @@ func (f *githubForge) DeleteLabel(ctx context.Context, owner, name, label string
 	}
 	return mapLabelErr(err)
 }
+
+func (f *githubForge) ListLabels(ctx context.Context, owner, name string) ([]string, error) {
+	c, err := f.app.ClientForRepo(owner, name)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for l, err := range c.Issues.ListLabelsIter(ctx, owner, name, &gh.ListOptions{PerPage: 100}) {
+		if err != nil {
+			return nil, mapLabelErr(err)
+		}
+		names = append(names, l.GetName())
+	}
+	return names, nil
+}
