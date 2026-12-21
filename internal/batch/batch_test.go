@@ -10,6 +10,7 @@ import (
 
 	"github.com/Mic92/gitea-mq/internal/batch"
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/monitor"
 	"github.com/Mic92/gitea-mq/internal/queue"
 	"github.com/Mic92/gitea-mq/internal/store/pg"
 	"github.com/Mic92/gitea-mq/internal/testutil"
@@ -329,7 +330,7 @@ func TestBuild_UpToDateSingletonLandsHead(t *testing.T) {
 	}
 
 	rep, _ := svc.GetEntry(ctx, e.RepoID, 10)
-	if err := e.HandleCheck(ctx, rep, "ci", pg.CheckStateSuccess, ""); err != nil {
+	if err := e.HandleCheck(ctx, rep, "ci", forge.Check{State: pg.CheckStateSuccess}); err != nil {
 		t.Fatal(err)
 	}
 	if f.target != "sha10" {
@@ -352,7 +353,7 @@ func TestHandleCheck_EvaluatesAndDispatches(t *testing.T) {
 	}
 	rep, _ := svc.GetEntry(ctx, e.RepoID, 10)
 
-	if err := e.HandleCheck(ctx, rep, "ci", pg.CheckStateSuccess, ""); err != nil {
+	if err := e.HandleCheck(ctx, rep, "ci", forge.Check{State: pg.CheckStateSuccess}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := svc.GetLiveBatch(ctx, e.RepoID, "main"); b != nil {
@@ -540,7 +541,7 @@ func TestHandleCheck_DropsStaleSHA(t *testing.T) {
 		t.Fatalf("rebuild produced same sha %q", b.BranchSha.String)
 	}
 
-	if err := e.HandleCheck(ctx, stale, "ci", pg.CheckStateFailure, ""); err != nil {
+	if err := e.HandleCheck(ctx, stale, "ci", forge.Check{State: pg.CheckStateFailure}); err != nil {
 		t.Fatal(err)
 	}
 	got := mustLive(t, svc, ctx, e.RepoID)
@@ -759,5 +760,41 @@ func TestHandlePass_StackTargetMovedRebuilds(t *testing.T) {
 	}
 	if b.State != pg.BatchStateTesting || b.FfRetries != 1 || b.Builds != 2 || !strings.Contains(b.BranchSha.String, "main1") {
 		t.Fatalf("batch not rebuilt on the new tip: %+v", b)
+	}
+}
+
+// A poll that fetched check states before the batch landed applies them
+// afterwards, once landing has already closed the pending mirrors.
+func TestApplyCheck_LateCheckAfterLandingAddsNoMirror(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10)
+	f.merged[10] = true
+	f.GetRequiredChecksFn = func(_ context.Context, _, _, _ string) ([]string, error) {
+		return []string{"ci"}, nil
+	}
+	if _, err := e.FormAndBuild(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ := svc.GetEntry(ctx, e.RepoID, 10)
+	deps := &monitor.Deps{Forge: f.MockForge, Queue: svc, Owner: "org", Repo: "app", RepoID: e.RepoID, Batch: e}
+
+	if err := monitor.ApplyCheck(ctx, deps, rep, "ci", forge.Check{State: pg.CheckStateSuccess}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := svc.GetLiveBatch(ctx, e.RepoID, "main"); b != nil {
+		t.Fatalf("batch still live: %+v", b)
+	}
+	if !slices.ContainsFunc(f.CallsTo("MirrorCheck"), func(c forge.MockCall) bool {
+		return c.Args[3] == forge.MirrorContextPrefix+"ci"
+	}) {
+		t.Fatal("check for the testing batch was not mirrored")
+	}
+
+	if err := monitor.ApplyCheck(ctx, deps, rep, "lint", forge.Check{State: pg.CheckStatePending}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.CallsTo("MirrorCheck") {
+		if c.Args[3] == forge.MirrorContextPrefix+"lint" {
+			t.Fatalf("mirrored a check for a landed batch: %+v", c)
+		}
 	}
 }
