@@ -116,6 +116,20 @@ func EvaluateChecks(statuses []pg.CheckStatus, requiredChecks []string) (CheckRe
 	return CheckSuccess, "", ""
 }
 
+// MissingRequired returns the required check patterns that match no status at
+// all. A required check that was never reported (for example a workflow added
+// to branch protection after the branch was cut) keeps EvaluateChecks at
+// CheckWaiting forever, so callers use this to say which one is absent.
+func MissingRequired(statuses []pg.CheckStatus, requiredChecks []string) []string {
+	var missing []string
+	for _, req := range requiredChecks {
+		if len(matchRequired(statuses, req)) == 0 {
+			missing = append(missing, req)
+		}
+	}
+	return missing
+}
+
 // matchRequired returns the statuses a required check refers to. Gitea and
 // Forgejo allow glob patterns in branch protection status_check_contexts;
 // an exact name wins over glob interpretation.
