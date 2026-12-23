@@ -734,6 +734,34 @@ func TestFormAndBuild_StackEntryIsNotBatched(t *testing.T) {
 	}
 }
 
+// GitHub answers 202 to a stack merge and can still drop it, e.g. for an
+// unresolved review thread.
+func TestHandlePass_UnfinishedStackMergeEjects(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10)
+	stackFor(f, 10)
+	e.StackMergedPollInterval, e.StackMergedPollAttempts = 1, 2
+
+	b, err := e.FormAndBuild(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if b.State != pg.BatchStateDone || len(b.LandedIds) != 0 || len(b.EjectedIds) != 1 {
+		t.Fatalf("batch = %+v", b)
+	}
+	if ent, _ := svc.GetEntry(ctx, e.RepoID, 10); ent != nil {
+		t.Fatal("unmerged stack still queued")
+	}
+	if n := len(f.CallsTo("Comment")); n != 1 {
+		t.Fatalf("got %d comments, want 1", n)
+	}
+	if e.RecentlyLanded(10, "sha10") {
+		t.Fatal("dropped merge must not block re-scheduling")
+	}
+}
+
 func TestHandlePass_StackMergeErrorEjects(t *testing.T) {
 	e, f, svc, ctx := setup(t, 10)
 	stackFor(f, 10)

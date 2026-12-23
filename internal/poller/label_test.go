@@ -138,7 +138,7 @@ func TestFinalizeLabeledStackMerge(t *testing.T) {
 	}
 }
 
-// The top stays open and labeled while the forge merges the stack; polling
+// The PR list can still show the top open and labeled after the merge; polling
 // in the meantime must not enqueue it again.
 func TestLabeledStackLandsViaStackMergeOnce(t *testing.T) {
 	deps, mock, svc, ctx, repoID := setupLabelTest(t)
@@ -169,7 +169,10 @@ func TestLabeledStackLandsViaStackMergeOnce(t *testing.T) {
 		return map[string]forge.Check{"ci": {State: pg.CheckStateSuccess}}, nil
 	}
 
-	// The forge keeps both PRs open (async merge still running).
+	mock.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		return &forge.PR{Number: n, State: "open", Merged: len(mock.CallsTo("MergePR")) > 0}, nil
+	}
+
 	for range 3 {
 		if res, err := poller.PollOnce(ctx, deps); err != nil || len(res.Errors) > 0 {
 			t.Fatalf("PollOnce: %v %v", err, res)

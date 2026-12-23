@@ -80,7 +80,7 @@ type Engine struct {
 	MergedPollAttempts int
 
 	// StackMergedPoll controls the wait after a stack merge, which GitHub
-	// finishes in the background. Defaults: 1s × (30 + 3 per member).
+	// finishes in the background. Defaults: 1s × (60 + 5 per member).
 	StackMergedPollInterval time.Duration
 	StackMergedPollAttempts int
 
@@ -102,8 +102,8 @@ type landedStack struct {
 
 const (
 	// GitHub merges a stack member by member: 40 members took about 90s.
-	stackMergedBaseAttempts      = 30
-	stackMergedAttemptsPerMember = 3
+	stackMergedBaseAttempts      = 60
+	stackMergedAttemptsPerMember = 5
 
 	// After this long an unfinished stack merge has most likely failed, so
 	// the PR may be enqueued again.
@@ -582,11 +582,24 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 	// Lower members were never queued, so only the top has mirrored checks.
 	merge.SkipPendingMirroredChecks(ctx, e.Forge, e.Owner, e.Repo, ent.PrHeadSha)
 
-	if err := e.Forge.MergePR(ctx, e.Owner, e.Repo, ent.PrNumber); err != nil {
+	err = e.Forge.MergePR(ctx, e.Owner, e.Repo, ent.PrNumber)
+	if err == nil {
+		// GitHub merges in the background, bottom up, and can still give up.
+		// Waiting also keeps the next batch from racing it on the target.
+		wait := cmp.Or(e.StackMergedPollInterval, time.Second)
+		attempts := cmp.Or(e.StackMergedPollAttempts, stackMergedBaseAttempts+stackMergedAttemptsPerMember*len(statusHeads))
+		if !e.waitMerged(ctx, ent.PrNumber, wait, attempts) {
+			err = fmt.Errorf("merge was accepted, but #%d is still not merged after %s", ent.PrNumber, wait*time.Duration(attempts))
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err() // shutting down: the outcome is unknown, keep the batch
+	}
+	if err != nil {
 		setAll(forge.MQStatus{State: pg.CheckStateError, Description: "Stack merge failed"})
 		e.eject(ctx, b, ent, metrics.ReasonError, pg.CheckStateError, "Stack merge failed",
-			fmt.Sprintf("❌ Removed from merge queue: the forge refused to merge the stack.\n\n```\n%v\n```\n\n"+
-				"Check the required checks and rules of every PR in the stack, then re-schedule.", err))
+			fmt.Sprintf("❌ Removed from merge queue: the forge did not merge the stack.\n\n```\n%v\n```\n\n"+
+				"Check every PR in the stack for missing reviews, unresolved threads and failed checks, then re-schedule.", err))
 		b.CurrentIds = nil
 		return e.next(ctx, b)
 	}
@@ -602,13 +615,6 @@ func (e *Engine) landStack(ctx context.Context, b *pg.Batch, ent *pg.QueueEntry)
 	}
 	slog.Info("batch landed", "batch", b.ID, "sha", b.BranchSha.String, "prs", 1, "via", "stack merge", "pr", ent.PrNumber)
 	metrics.Dequeued(e.Forge.Kind(), e.Owner, e.Repo, ent, metrics.ReasonMerged)
-
-	// The next batch would race GitHub's merge on the target, so wait for it;
-	// unlike ensureMergedOrClose, never close, which would race it too.
-	attempts := cmp.Or(e.StackMergedPollAttempts, stackMergedBaseAttempts+stackMergedAttemptsPerMember*len(statusHeads))
-	if !e.waitMerged(ctx, ent.PrNumber, cmp.Or(e.StackMergedPollInterval, time.Second), attempts) {
-		slog.Warn("stack merge not reported by forge yet", "batch", b.ID, "pr", ent.PrNumber)
-	}
 	return e.finish(ctx, b, build)
 }
 
