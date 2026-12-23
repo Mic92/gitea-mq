@@ -24,6 +24,7 @@ type PR struct {
 	HTMLURL   string     `json:"html_url"`
 	Labels    []*Label   `json:"labels"`
 	Draft     bool       `json:"draft"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // Label represents an issue/PR label from the Gitea API (subset of fields).
