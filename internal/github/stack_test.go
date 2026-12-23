@@ -68,6 +68,13 @@ func TestForge_MergePR_Async(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected failure with server message, got %v", err)
 	}
+
+	rp.AsyncMergeStatus = ""
+	rp.AsyncMergeError = "1 review thread unresolved"
+	err = f.MergePR(ctx, "org", "app", 5)
+	if err == nil || !strings.Contains(err.Error(), rp.AsyncMergeError) {
+		t.Fatalf("expected the background failure, got %v", err)
+	}
 }
 
 func TestForge_RemoveLabel(t *testing.T) {
