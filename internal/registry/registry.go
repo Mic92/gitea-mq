@@ -45,6 +45,7 @@ type Deps struct {
 	SkipQueueIfUpToDate bool
 	BatchMax            int
 	BatchJoinWindow     time.Duration
+	BatchLinear         bool
 	BisectMaxSteps      int
 }
 
@@ -121,6 +122,7 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 			ExternalURL:    r.deps.ExternalURL,
 			BatchMax:       r.deps.BatchMax,
 			JoinWindow:     r.deps.BatchJoinWindow,
+			Linear:         r.deps.BatchLinear,
 			BisectMaxSteps: r.deps.BisectMaxSteps,
 			CheckTimeout:   r.deps.CheckTimeout,
 			FallbackChecks: r.deps.FallbackChecks,

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 	"github.com/Mic92/gitea-mq/internal/gitea"
 	"github.com/Mic92/gitea-mq/internal/testutil"
 )
@@ -24,7 +25,7 @@ func TestMergeBranches_PrivateRepo_CachedClone(t *testing.T) {
 	api := testutil.NewGiteaAPI(gs.URL)
 	api.CreateToken(t)
 	c := gitea.NewHTTPClient(gs.URL, api.Token)
-	c.SetGitCacheDir(t.TempDir())
+	c.SetGitCache(gitcache.New(t.TempDir()))
 	ctx := t.Context()
 
 	repo := "cache-private-test"

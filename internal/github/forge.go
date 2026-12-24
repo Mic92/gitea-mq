@@ -4,36 +4,78 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	gh "github.com/google/go-github/v84/github"
 
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 )
 
 var (
 	_ forge.Forge         = (*githubForge)(nil)
 	_ forge.StackResolver = (*githubForge)(nil)
+	_ forge.LinearBuilder = (*githubForge)(nil)
 )
 
 type githubForge struct {
 	app       *App
 	htmlURL   string // https://github.com or GHES web root
+	gitURL    string // clone URL root; defaults to htmlURL
+	gitCache  *gitcache.Cache
 	checkRuns checkRunCache
 
 	labels sync.Map
 }
 
+// Option configures NewForge.
+type Option func(*githubForge)
+
+// WithGitCache lets the forge build linear batch branches in cache.
+func WithGitCache(c *gitcache.Cache) Option {
+	return func(f *githubForge) { f.gitCache = c }
+}
+
+// WithGitURL overrides the clone URL root (<root>/<owner>/<name>.git), which
+// defaults to the web root. Tests point it at local bare repositories.
+func WithGitURL(root string) Option {
+	return func(f *githubForge) { f.gitURL = root }
+}
+
 // NewForge wraps a GitHub App as a forge. htmlURL is the user-facing web root
 // (distinct from the API base URL); empty defaults to github.com.
-func NewForge(app *App, htmlURL string) forge.Forge {
-	return &githubForge{app: app, htmlURL: cmp.Or(htmlURL, "https://github.com")}
+func NewForge(app *App, htmlURL string, opts ...Option) forge.Forge {
+	f := &githubForge{app: app, htmlURL: cmp.Or(htmlURL, "https://github.com")}
+	for _, o := range opts {
+		o(f)
+	}
+	f.gitURL = cmp.Or(f.gitURL, f.htmlURL)
+	return f
+}
+
+// BuildLinear builds the batch branch in the git cache and pushes it once,
+// authenticated as the App installation.
+func (f *githubForge) BuildLinear(ctx context.Context, owner, name, base string, picks []forge.Pick, branch string) (string, []forge.MergeStep, error) {
+	if f.gitCache == nil {
+		return "", nil, errors.New("github: linear batches need a git cache (WithGitCache)")
+	}
+	token, err := f.app.RepoToken(ctx, owner, name)
+	if err != nil {
+		return "", nil, fmt.Errorf("installation token for %s/%s: %w", owner, name, err)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	auth := &gitcache.Auth{Prefix: f.gitURL + "/", Header: "Authorization: Basic " + basic, Secret: token}
+	url := fmt.Sprintf("%s/%s/%s.git", f.gitURL, owner, name)
+	return f.gitCache.BuildLinearBranch(ctx, url, auth, owner, name, base, picks, branch)
 }
 
 func (f *githubForge) Kind() forge.Kind { return forge.KindGithub }
@@ -559,37 +601,62 @@ type asyncMergeResult struct {
 	Status  string `json:"status"` // pending, merged, enqueued, failed
 	Details struct {
 		Message string `json:"message"`
+		UUID    string `json:"uuid"`
 	} `json:"details"`
+}
+
+// asyncMergeWait bounds how long MergePR follows a merge: 40 stack members
+// took about 90s.
+const asyncMergeWait = 2 * time.Minute
+
+// asyncMerge calls a merge-async endpoint. go-github reports 202 as an error.
+func asyncMerge(ctx context.Context, c *gh.Client, method, url string, body any) (res asyncMergeResult, resp *gh.Response, err error) {
+	req, err := c.NewRequest(method, url, body)
+	if err != nil {
+		return res, nil, err
+	}
+	resp, err = c.Do(ctx, req, &res)
+	var accepted *gh.AcceptedError
+	if errors.As(err, &accepted) {
+		err = json.Unmarshal(accepted.Raw, &res)
+	}
+	return res, resp, err
 }
 
 // MergePR uses the async merge API (atomic for stacks). 409 means a merge
 // request is already in flight; 404 falls back to the classic endpoint.
+// GitHub checks repository rules only after accepting the request, so MergePR
+// follows it to return the reason when it fails.
 func (f *githubForge) MergePR(ctx context.Context, owner, name string, number int64) error {
 	c, err := f.app.ClientForRepo(owner, name)
 	if err != nil {
 		return err
 	}
-	body := map[string]string{"merge_action": "default"}
-	req, err := c.NewRequest("PUT", fmt.Sprintf("repos/%s/%s/pulls/%d/merge-async", owner, name, number), body)
-	if err != nil {
+	url := fmt.Sprintf("repos/%s/%s/pulls/%d/merge-async", owner, name, number)
+	result, resp, err := asyncMerge(ctx, c, http.MethodPut, url, map[string]string{"merge_action": "default"})
+	switch {
+	case err == nil:
+	case resp != nil && resp.StatusCode == http.StatusConflict:
+		return nil
+	case resp != nil && resp.StatusCode == http.StatusNotFound:
+		_, _, err := c.PullRequests.Merge(ctx, owner, name, int(number), "", nil)
 		return err
+	default:
+		return fmt.Errorf("async merge PR #%d: %w", number, err)
 	}
-	var result asyncMergeResult
-	resp, err := c.Do(ctx, req, &result)
-	if err != nil {
-		var accepted *gh.AcceptedError
-		switch {
-		case errors.As(err, &accepted):
-			if jerr := json.Unmarshal(accepted.Raw, &result); jerr != nil {
-				return fmt.Errorf("async merge PR #%d: decode 202 body: %w", number, jerr)
-			}
-		case resp != nil && resp.StatusCode == http.StatusConflict:
+
+	uuid := result.Details.UUID
+	for start := time.Now(); uuid != "" && result.Status == "pending" && time.Since(start) < asyncMergeWait; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		result, _, err = asyncMerge(ctx, c, http.MethodGet, url+"/"+uuid, nil)
+		if err != nil {
+			// The merge itself may still succeed; callers watch the PR.
+			slog.Warn("read async merge result", "pr", number, "error", err)
 			return nil
-		case resp != nil && resp.StatusCode == http.StatusNotFound:
-			_, _, merr := c.PullRequests.Merge(ctx, owner, name, int(number), "", nil)
-			return merr
-		default:
-			return fmt.Errorf("async merge PR #%d: %w", number, err)
 		}
 	}
 	if result.Status == "failed" {

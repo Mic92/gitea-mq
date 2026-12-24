@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -33,6 +34,7 @@ type Config struct {
 	SkipQueueIfUpToDate bool
 	BatchMax            int
 	BatchJoinWindow     time.Duration
+	BatchLinear         bool
 	BisectMaxSteps      int
 	RefreshInterval     time.Duration
 	DiscoveryInterval   time.Duration
@@ -185,6 +187,13 @@ func Load() (*Config, error) {
 	cfg.BatchJoinWindow, err = parseNonNegativeDuration("GITEA_MQ_BATCH_JOIN_WINDOW", 0)
 	if err != nil {
 		return nil, err
+	}
+	cfg.BatchLinear, err = parseBool("GITEA_MQ_BATCH_LINEAR", false)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.BatchLinear && cfg.BatchMax == 1 {
+		return nil, errors.New("GITEA_MQ_BATCH_LINEAR needs batching: set GITEA_MQ_BATCH_MAX to 0 or above 1")
 	}
 	cfg.BisectMaxSteps, err = parseInt("GITEA_MQ_BISECT_MAX_STEPS", 0, 0)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/Mic92/gitea-mq/internal/config"
 	"github.com/Mic92/gitea-mq/internal/discovery"
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/gitcache"
 	"github.com/Mic92/gitea-mq/internal/gitea"
 	"github.com/Mic92/gitea-mq/internal/github"
 	"github.com/Mic92/gitea-mq/internal/health"
@@ -66,6 +67,7 @@ func run() error {
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
 		"batch_join_window", cfg.BatchJoinWindow,
+		"batch_linear", cfg.BatchLinear,
 	)
 
 	// Graceful shutdown context.
@@ -81,6 +83,8 @@ func run() error {
 
 	queueSvc := queue.NewService(pool)
 	forges := forge.NewSet()
+	gitCache := gitcache.New(cfg.CacheDir)
+	gitCache.CleanupStale(gitcache.DefaultCacheMaxAge)
 	var discSources []discovery.Source
 
 	readyChecks := []health.Check{{Name: "database", Probe: pool.Ping}}
@@ -89,8 +93,7 @@ func run() error {
 	if cfg.Gitea != nil {
 		giteaClient := gitea.NewHTTPClient(cfg.Gitea.URL, cfg.Gitea.Token)
 		readyChecks = append(readyChecks, health.Check{Name: "gitea", Probe: giteaClient.Ping})
-		giteaClient.SetGitCacheDir(cfg.CacheDir)
-		giteaClient.CleanupGitCache(gitea.DefaultCacheMaxAge)
+		giteaClient.SetGitCache(gitCache)
 		forges.Register(gitea.NewForge(giteaClient, cfg.Gitea.URL))
 		giteaWebhookSecret = cfg.Gitea.WebhookSecret
 		if cfg.Gitea.Topic != "" {
@@ -116,7 +119,7 @@ func run() error {
 			slog.Warn("github: sync app webhook config failed", "err", err)
 		}
 		readyChecks = append(readyChecks, health.Check{Name: "github", Probe: app.Ping})
-		forges.Register(github.NewForge(app, ""))
+		forges.Register(github.NewForge(app, "", github.WithGitCache(gitCache)))
 		discSources = append(discSources, discovery.Source{
 			Kind: forge.KindGithub,
 			List: github.InstallationSource(app),
@@ -141,6 +144,7 @@ func run() error {
 		SkipQueueIfUpToDate: cfg.SkipQueueIfUpToDate,
 		BatchMax:            cfg.BatchMax,
 		BatchJoinWindow:     cfg.BatchJoinWindow,
+		BatchLinear:         cfg.BatchLinear,
 		BisectMaxSteps:      cfg.BisectMaxSteps,
 	})
 
