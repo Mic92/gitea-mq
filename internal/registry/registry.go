@@ -87,12 +87,7 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 		return err
 	}
 
-	if err := f.EnsureRepoSetup(ctx, ref.Owner, ref.Name, forge.SetupConfig{
-		ExternalURL:   r.deps.ExternalURL,
-		WebhookSecret: r.deps.WebhookSecret,
-	}); err != nil {
-		slog.Warn("auto-setup failed", "repo", key, "error", err)
-	}
+	r.ensureSetup(ctx, f, ref)
 
 	repo, err := r.deps.Queue.GetOrCreateRepo(ctx, string(ref.Forge), ref.Owner, ref.Name)
 	if err != nil {
@@ -199,6 +194,20 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 	r.mu.Unlock()
 
 	return nil
+}
+
+func (r *RepoRegistry) ensureSetup(ctx context.Context, f forge.Forge, ref forge.RepoRef) {
+	// Startup waits for this, so a hanging forge must not use up a client
+	// timeout for each request.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	if err := f.EnsureRepoSetup(ctx, ref.Owner, ref.Name, forge.SetupConfig{
+		ExternalURL:   r.deps.ExternalURL,
+		WebhookSecret: r.deps.WebhookSecret,
+	}); err != nil {
+		slog.Warn("auto-setup failed", "repo", ref.String(), "error", err)
+	}
 }
 
 // Remove stops a repo's poller, cleans up merge branches and DB entries,

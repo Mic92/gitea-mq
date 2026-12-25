@@ -2,6 +2,7 @@ package gitea
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -10,6 +11,7 @@ import (
 // EnsureBranchProtection adds `gitea-mq` to every branch-protection rule's
 // required status checks if missing. With no rules present it logs a warning
 // and returns nil — gitea-mq can still run, the user just won't get gating.
+// A rule that cannot be edited does not stop the others.
 func EnsureBranchProtection(ctx context.Context, client Client, owner, repo string) error {
 	bps, err := client.ListBranchProtections(ctx, owner, repo)
 	if err != nil {
@@ -22,6 +24,7 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 		return nil
 	}
 
+	var errs []error
 	for _, bp := range bps {
 		if slices.Contains(bp.StatusCheckContexts, "gitea-mq") {
 			slog.Debug("gitea-mq already in required checks",
@@ -37,15 +40,16 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 		}
 
 		if err := client.EditBranchProtection(ctx, owner, repo, bp.RuleName, opts); err != nil {
-			return fmt.Errorf("add gitea-mq to branch protection %q in %s/%s: %w",
-				bp.RuleName, owner, repo, err)
+			errs = append(errs, fmt.Errorf("add gitea-mq to branch protection %q in %s/%s: %w",
+				bp.RuleName, owner, repo, err))
+			continue
 		}
 
 		slog.Info("added gitea-mq to required status checks",
 			"owner", owner, "repo", repo, "rule", bp.RuleName)
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // PR events trigger an immediate reconcile instead of waiting for the next poll.
