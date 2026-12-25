@@ -957,16 +957,14 @@ func Run(ctx context.Context, deps *Deps, interval, idleInterval time.Duration) 
 
 	// Idle repos reconcile at idleInterval instead of every tick, keeping
 	// periodic forge traffic proportional to repos with live queue work.
-	if idleInterval < interval {
-		idleInterval = interval
-	}
+	// Count ticks: by the clock, the last one falls just short of idleInterval.
 	ticks := deps.Ticks
 	if ticks == nil {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		ticks = ticker.C
 	}
-	lastFull := time.Now()
+	var sinceFull time.Duration
 
 	for {
 		select {
@@ -975,13 +973,14 @@ func Run(ctx context.Context, deps *Deps, interval, idleInterval time.Duration) 
 			return
 		case <-deps.Trigger:
 			doPoll(false)
-			lastFull = time.Now()
+			sinceFull = 0
 			notifyTickDone(deps)
 		case <-ticks:
-			skipIdle := deps.IdleGating && !hasActiveWork(ctx, deps) && time.Since(lastFull) < idleInterval
+			sinceFull += interval
+			skipIdle := deps.IdleGating && sinceFull < idleInterval && !hasActiveWork(ctx, deps)
 			if !skipIdle {
 				doPoll(true)
-				lastFull = time.Now()
+				sinceFull = 0
 			}
 			notifyTickDone(deps)
 		}

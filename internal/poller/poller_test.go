@@ -700,6 +700,22 @@ func TestRun_IdleRepoSkipsPeriodicPoll(t *testing.T) {
 	}
 }
 
+// A repo with a queued PR is not idle, however long the idle interval.
+func TestRun_ActiveRepoPolledEveryTick(t *testing.T) {
+	deps, mock, svc, ctx, repoID := setupPollerTest(t)
+	deps.IdleGating = true
+	mockAutomergePRs(mock, makePR(42, "sha42", "main"))
+	if _, err := svc.Enqueue(ctx, repoID, 42, "sha42", "main", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	runPollerTicks(ctx, deps, 2)
+
+	if listed := len(mock.CallsTo("ListOpenPRs")); listed != 3 {
+		t.Fatalf("active repo polled forge %d times, want 3", listed)
+	}
+}
+
 // Without idle-gating (Gitea/Forgejo, which have no status webhook) an idle
 // repo must keep polling every tick: the poll is the only way to notice a PR
 // went green. Regression guard for the forgejo integration test.
