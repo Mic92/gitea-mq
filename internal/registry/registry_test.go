@@ -72,7 +72,16 @@ func TestAdd_RoutesByForgeKind(t *testing.T) {
 	queueSvc := queue.NewService(pool)
 
 	giteaMock := &gitea.MockClient{}
-	ghMock := &forge.MockForge{KindVal: forge.KindGithub}
+	ghMock := &forge.MockForge{
+		KindVal: forge.KindGithub,
+		EnsureRepoSetupFn: func(ctx context.Context, _, _ string, _ forge.SetupConfig) error {
+			deadline, _ := ctx.Deadline()
+			if left := time.Until(deadline).Round(10 * time.Second); left != time.Minute {
+				t.Errorf("time limit for setup = %v, want 1m", left)
+			}
+			return nil
+		},
+	}
 
 	forges := forge.NewSet()
 	forges.Register(gitea.NewForge(giteaMock, "https://gitea.example.com"))
