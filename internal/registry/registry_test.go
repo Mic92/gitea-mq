@@ -9,6 +9,7 @@ import (
 
 	"github.com/Mic92/gitea-mq/internal/forge"
 	"github.com/Mic92/gitea-mq/internal/gitea"
+	"github.com/Mic92/gitea-mq/internal/github"
 	"github.com/Mic92/gitea-mq/internal/merge"
 	"github.com/Mic92/gitea-mq/internal/queue"
 	"github.com/Mic92/gitea-mq/internal/registry"
@@ -104,6 +105,55 @@ func TestAdd_RoutesByForgeKind(t *testing.T) {
 	// Unknown forge kind must error, not silently fall back.
 	if err := reg.Add(ctx, forge.RepoRef{Forge: "bitbucket", Owner: "o", Name: "n"}); err == nil {
 		t.Error("expected error for unregistered forge kind")
+	}
+}
+
+// Gitea sends no webhook when auto-merge is scheduled, so only a poll finds
+// such a PR. GitHub sends one, so its idle repos are rarely polled.
+func TestAdd_IdlePollInterval(t *testing.T) {
+	giteaCaps := forge.Capabilities{StatusWebhook: true}
+	for _, tc := range []struct {
+		name         string
+		caps         forge.Capabilities
+		idleInterval time.Duration
+		wantPoll     bool
+	}{
+		{"Gitea", giteaCaps, 0, true},
+		{"Gitea with the interval set", giteaCaps, time.Hour, false},
+		{"Gitea without status webhooks", forge.Capabilities{}, time.Hour, true},
+		{"GitHub", github.NewForge(nil, "").Capabilities(), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			polls := make(chan struct{}, 100)
+			forges := forge.NewSet()
+			forges.Register(&forge.MockForge{
+				CapabilitiesVal: tc.caps,
+				ListOpenPRsFn: func(context.Context, string, string) ([]forge.PR, error) {
+					polls <- struct{}{}
+					return nil, nil
+				},
+			})
+			reg := registry.New(t.Context(), &registry.Deps{
+				Forges:           forges,
+				Queue:            queue.NewService(testutil.TestDB(t)),
+				PollInterval:     10 * time.Millisecond,
+				IdlePollInterval: tc.idleInterval,
+			})
+			if err := reg.Add(t.Context(), giteaRef("org", "app")); err != nil {
+				t.Fatal(err)
+			}
+
+			<-polls // startup
+			var polled bool
+			select {
+			case <-polls:
+				polled = true
+			case <-time.After(500 * time.Millisecond):
+			}
+			if polled != tc.wantPoll {
+				t.Errorf("idle repo polled at the normal interval: %v, want %v", polled, tc.wantPoll)
+			}
+		})
 	}
 }
 

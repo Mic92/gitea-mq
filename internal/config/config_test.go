@@ -219,8 +219,8 @@ func TestLoad_IdlePollIntervalDefaultAndOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.IdlePollInterval != 15*time.Minute {
-		t.Errorf("IdlePollInterval = %v, want 15m default", cfg.IdlePollInterval)
+	if cfg.IdlePollInterval != 0 {
+		t.Errorf("IdlePollInterval = %v, want 0 so the default depends on the forge", cfg.IdlePollInterval)
 	}
 
 	setEnv(t, with(map[string]string{
