@@ -10,15 +10,20 @@ import (
 
 // EnsureBranchProtection adds `gitea-mq` to every branch-protection rule's
 // required status checks if missing. With no rules present it logs a warning
-// and returns nil — gitea-mq can still run, the user just won't get gating.
-func EnsureBranchProtection(ctx context.Context, client Client, owner, repo string) error {
+// (debug on a rerun) and returns nil — gitea-mq can still run, the user just
+// won't get gating.
+func EnsureBranchProtection(ctx context.Context, client Client, owner, repo string, rerun bool) error {
 	bps, err := client.ListBranchProtections(ctx, owner, repo)
 	if err != nil {
 		return fmt.Errorf("list branch protections for %s/%s: %w", owner, repo, err)
 	}
 
 	if len(bps) == 0 {
-		slog.Warn("no branch protection rules found, gitea-mq requires branch protection with status checks",
+		level := slog.LevelWarn
+		if rerun {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "no branch protection rules found, gitea-mq requires branch protection with status checks",
 			"owner", owner, "repo", repo)
 		return nil
 	}

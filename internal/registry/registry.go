@@ -99,12 +99,7 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 		return err
 	}
 
-	if err := f.EnsureRepoSetup(ctx, ref.Owner, ref.Name, forge.SetupConfig{
-		ExternalURL:   r.deps.ExternalURL,
-		WebhookSecret: r.deps.WebhookSecret,
-	}); err != nil {
-		slog.Warn("auto-setup failed", "repo", key, "error", err)
-	}
+	r.ensureSetup(ctx, f, ref, false)
 
 	repo, err := r.deps.Queue.GetOrCreateRepo(ctx, string(ref.Forge), ref.Owner, ref.Name)
 	if err != nil {
@@ -212,6 +207,41 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 	r.mu.Unlock()
 
 	return nil
+}
+
+func (r *RepoRegistry) ensureSetup(ctx context.Context, f forge.Forge, ref forge.RepoRef, rerun bool) {
+	if err := f.EnsureRepoSetup(ctx, ref.Owner, ref.Name, forge.SetupConfig{
+		ExternalURL:   r.deps.ExternalURL,
+		WebhookSecret: r.deps.WebhookSecret,
+		Rerun:         rerun,
+	}); err != nil {
+		slog.Warn("auto-setup failed", "repo", ref.String(), "error", err)
+	}
+}
+
+// RerunSetup repeats the setup of managed Gitea repos, because Gitea does not
+// report new branch protection rules or a deleted webhook. GitHub repos are
+// skipped: new rules there do not lift the gitea-mq ruleset, and their setup
+// writes on every call.
+func (r *RepoRegistry) RerunSetup(ctx context.Context) {
+	// The discovery loop waits for all repos together.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 16) // Gitea gets slower with more at once.
+	for _, ref := range r.List() {
+		f, err := r.deps.Forges.For(ref)
+		if err != nil || ref.Forge != forge.KindGitea {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			r.ensureSetup(ctx, f, ref, true)
+		})
+	}
+	wg.Wait()
 }
 
 // Remove stops a repo's poller, cleans up merge branches and DB entries,

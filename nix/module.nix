@@ -207,7 +207,7 @@ in
     discoveryInterval = lib.mkOption {
       type = lib.types.str;
       default = "5m";
-      description = "How often to re-discover repos by topic. Only used when topic is set.";
+      description = "How often to re-discover repos and rerun the auto-setup of Gitea repos.";
     };
 
     logLevel = lib.mkOption {

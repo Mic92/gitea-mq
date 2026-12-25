@@ -153,6 +153,37 @@ func TestRun_WarnsAboutMissingRulesOnce(t *testing.T) {
 	}
 }
 
+// Nothing reports the check on a repo that just lost its topic, so putting it
+// back would block its PRs for good. On GitHub each setup writes.
+func TestRun_LeavesRemovedAndGithubReposAlone(t *testing.T) {
+	reg, mock, ctx := newTestSetup(t)
+	for _, kind := range []forge.Kind{forge.KindGitea, forge.KindGithub} {
+		if err := reg.Add(ctx, forge.RepoRef{Forge: kind, Owner: "org", Name: "app"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mock.ListBranchProtectionsFn = func(context.Context, string, string) ([]gitea.BranchProtection, error) {
+		return []gitea.BranchProtection{{RuleName: "main"}}, nil
+	}
+	runs := make(chan struct{})
+	mock.SearchReposByTopicFn = func(context.Context, string) ([]gitea.Repo, error) {
+		runs <- struct{}{}
+		return nil, nil
+	}
+
+	go discovery.Run(ctx, &discovery.Deps{Registry: reg, Sources: []discovery.Source{giteaSrc(mock)}}, time.Millisecond)
+	<-runs
+	<-runs // The first run is over once the second starts.
+
+	if n := len(mock.CallsTo("EditBranchProtection")); n != 0 {
+		t.Errorf("edited rules of the removed repo %d times, want 0", n)
+	}
+	gh, _ := reg.Lookup("github:org/app")
+	if n := len(gh.Monitor.Deps.Forge.(*forge.MockForge).CallsTo("EnsureRepoSetup")); n != 1 {
+		t.Errorf("set up the GitHub repo %d times, want 1", n)
+	}
+}
+
 // One forge being down must not evict the other forge's repos.
 func TestDiscoverOnce_SourceErrorIsolated(t *testing.T) {
 	reg, mock, ctx := newTestSetup(t)

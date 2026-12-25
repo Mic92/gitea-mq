@@ -84,7 +84,7 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_BATCH_JOIN_WINDOW` | no | `0` | How long a building batch still accepts newly queued PRs, e.g. `2m` (see [Batching](#batching-bors-style)). `0` = off |
 | `GITEA_MQ_BISECT_MAX_STEPS` | no | `0` | Cap on CI builds spent bisecting one batch. `0` = unlimited |
 | `GITEA_MQ_REFRESH_INTERVAL` | no | `10s` | Dashboard auto-refresh interval |
-| `GITEA_MQ_DISCOVERY_INTERVAL` | no | `5m` | How often to re-scan Gitea topics and GitHub installations |
+| `GITEA_MQ_DISCOVERY_INTERVAL` | no | `5m` | How often to re-scan Gitea topics and GitHub installations, and to rerun the [auto-setup](#auto-setup) of Gitea repos |
 | `GITEA_MQ_CACHE_DIR` | no | `$XDG_CACHE_HOME/gitea-mq` | Directory for persistent bare git clones used for merge operations; unused repos are removed after 30 days |
 | `GITEA_MQ_LOG_LEVEL` | no | `info` | Log level: debug, info, warn, error |
 
@@ -261,6 +261,10 @@ On startup, gitea-mq configures each managed repository:
   ruleset that requires the `gitea-mq` check on the default branch (the App and
   repo admins are bypass actors). Add further target branches to the ruleset's
   include list if you queue PRs against more than the default branch.
+
+Gitea repositories are set up again every `GITEA_MQ_DISCOVERY_INTERVAL` to cover
+new rules and deleted webhooks. This also restores a `gitea-mq` check removed by
+hand; to remove it for good, stop managing the repository first.
 
 If the GitHub App lacks the Administration permission, auto-setup is skipped
 with a warning and the queue still runs against whatever the operator
@@ -461,7 +465,7 @@ Real-world deployments:
 | `requiredChecks` | list of strings | `[]` | Fallback required CI contexts when branch protection has none |
 | `targetBranches` | list of strings | `[]` | Exact branch names eligible for new queue admission |
 | `refreshInterval` | string | `10s` | Dashboard refresh interval |
-| `discoveryInterval` | string | `5m` | How often to re-discover repos by topic |
+| `discoveryInterval` | string | `5m` | How often to re-discover repos and rerun the auto-setup of Gitea repos |
 | `logLevel` | enum | `info` | Log level |
 
 ## Development

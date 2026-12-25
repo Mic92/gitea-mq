@@ -97,6 +97,8 @@ func Run(ctx context.Context, deps *Deps, interval time.Duration) {
 			return
 		case <-ticker.C:
 			DiscoverOnce(ctx, deps)
+			// Last, so a repo that just lost its topic does not get the check back.
+			deps.Registry.RerunSetup(ctx)
 		case <-deps.Trigger:
 			DiscoverOnce(ctx, deps)
 		}
