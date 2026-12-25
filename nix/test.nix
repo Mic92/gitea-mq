@@ -418,6 +418,32 @@ pkgs.testers.runNixOSTest {
         timeout=30,
     )
 
+    # --- Auto-merge scheduled on an idle repo ---
+    # Gitea sends no webhook for this, so a regular poll has to find the PR.
+    # Delete our webhook, as a late event would start a poll too. Forgejo repos
+    # are never idle-gated, so this always passes there.
+    repo_api = "http://localhost:3000/api/v1/repos/testuser/testrepo"
+    auth = f"-H 'Authorization: token {token}' -H 'Content-Type: application/json'"
+    for hook in json.loads(machine.succeed(f"curl -sf {repo_api}/hooks {auth}")):
+        machine.succeed(f"curl -sf -X DELETE {repo_api}/hooks/{hook['id']} {auth}")
+
+    # The poll that drops the last queued PR leaves the repo idle.
+    machine.succeed(f"curl -sf -X DELETE {repo_api}/pulls/{pr2_number}/merge {auth}")
+    machine.wait_until_succeeds(
+        "curl -sf http://localhost:8080/repo/testuser/testrepo > /tmp/queue "
+        f"&& ! grep -q 'PR #{pr2_number}' /tmp/queue",
+        timeout=30,
+    )
+
+    machine.succeed(
+        f"curl -sf -X POST {repo_api}/pulls/{pr2_number}/merge {auth} "
+        f"-d '{{\"Do\": \"merge\", \"merge_when_checks_succeed\": true}}'"
+    )
+    machine.wait_until_succeeds(
+        f"curl -sf http://localhost:8080/repo/testuser/testrepo | grep -q 'PR #{pr2_number}'",
+        timeout=30,
+    )
+
     # --- Topic-based discovery ---
     machine.succeed(
         f"curl -sf -X POST http://localhost:3000/api/v1/user/repos "
