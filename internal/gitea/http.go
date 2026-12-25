@@ -777,9 +777,10 @@ func (c *HTTPClient) EditBranchProtection(ctx context.Context, owner, repo, name
 		fmt.Sprintf("edit branch protection %s in %s/%s", name, owner, repo))
 }
 
-// ListWebhooks lists all webhooks for a repository. Handles pagination.
+// ListWebhooks lists all webhooks for a repository. Handles pagination, also if
+// the server caps pages below 50 items (MAX_RESPONSE_ITEMS).
 func (c *HTTPClient) ListWebhooks(ctx context.Context, owner, repo string) ([]Webhook, error) {
-	return paginate[Webhook](ctx, c,
+	return paginateUntilEmpty[Webhook](ctx, c,
 		fmt.Sprintf("/repos/%s/%s/hooks?page=%%d&limit=50", owner, repo),
 		fmt.Sprintf("list webhooks for %s/%s", owner, repo))
 }
