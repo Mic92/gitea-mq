@@ -102,6 +102,24 @@ func TestPaginateUntilEmpty_IgnoresShortPagesStopsOnEmpty(t *testing.T) {
 	}
 }
 
+// A server with MAX_RESPONSE_ITEMS below 50 sends short pages. Missing our
+// webhook behind one would create another each time.
+func TestListWebhooks_ReadsPastShortPage(t *testing.T) {
+	stub := newPageStub(t, map[int]int{1: 30, 2: 1, 3: 0})
+	srv := httptest.NewServer(stub.handler(func(w http.ResponseWriter, items []int) {
+		_ = json.NewEncoder(w).Encode(make([]Webhook, len(items)))
+	}))
+	defer srv.Close()
+
+	hooks, err := NewHTTPClient(srv.URL, "tok").ListWebhooks(t.Context(), "org", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hooks) != 31 {
+		t.Errorf("got %d webhooks, want 31", len(hooks))
+	}
+}
+
 // paginateWrapped decodes a wrapping object and uses the extract callback to
 // pull out the page items. Same EOF contract as paginate (stop on short).
 func TestPaginateWrapped_ExtractsAndStopsOnShortPage(t *testing.T) {
