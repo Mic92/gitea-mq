@@ -753,11 +753,19 @@ func IsMergeConflict(err error) bool {
 }
 
 // ListBranchProtections lists all branch protection rules for a repository.
-// Handles pagination.
+// Gitea ignores page and limit here and always returns every rule.
 func (c *HTTPClient) ListBranchProtections(ctx context.Context, owner, repo string) ([]BranchProtection, error) {
-	return paginate[BranchProtection](ctx, c,
-		fmt.Sprintf("/repos/%s/%s/branch_protections?page=%%d&limit=50", owner, repo),
-		fmt.Sprintf("list branch protections for %s/%s", owner, repo))
+	resp, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/branch_protections", owner, repo), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var bps []BranchProtection
+	if err := c.decodeJSON(resp, &bps); err != nil {
+		return nil, fmt.Errorf("list branch protections for %s/%s: %w", owner, repo, err)
+	}
+
+	return bps, nil
 }
 
 // EditBranchProtection updates a branch protection rule.
