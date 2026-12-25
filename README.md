@@ -40,10 +40,8 @@ larger suite than PR CI).
 
 ## Requirements
 
-- Gitea >= 1.22 and/or a GitHub App. With Gitea >= 1.24 (or a Forgejo release
-  based on it) CI results arrive via the commit-status webhook and idle repos
-  are only reconciled every `GITEA_MQ_IDLE_POLL_INTERVAL`; older versions fall
-  back to polling every `GITEA_MQ_POLL_INTERVAL`.
+- Gitea >= 1.22 and/or a GitHub App. With Gitea >= 1.24 CI results arrive via
+  the commit-status webhook; older versions and Forgejo are polled for them.
 - PostgreSQL
 - For Gitea/Forgejo: an API token with `repository` and `issue` read/write scopes
   (the PR timeline and comments are served via the issue API)
@@ -73,8 +71,8 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_LISTEN_ADDR` | no | `:8080` | HTTP listen address |
 | `GITEA_MQ_WEBHOOK_PATH` | no | `/webhook` | Legacy alias for the Gitea webhook endpoint (the canonical path is `/webhook/gitea`) |
 | `GITEA_MQ_EXTERNAL_URL` | yes | - | URL where Gitea can reach this service (used for webhook auto-setup and commit status target URLs) |
-| `GITEA_MQ_POLL_INTERVAL` | no | `30s` | Reconcile poll interval for repos with active queue work |
-| `GITEA_MQ_IDLE_POLL_INTERVAL` | no | `15m` | Reconcile poll interval for idle repos (no active queue entries). Only used on forges that deliver CI status via webhooks (GitHub, Gitea >= 1.24); there idle repos are driven by webhooks and this periodic poll is just a safety net for deliveries missed while the service was down. Keeping it long bounds forge API usage to the number of repos with live queues rather than all managed repos |
+| `GITEA_MQ_POLL_INTERVAL` | no | `30s` | Reconcile poll interval |
+| `GITEA_MQ_IDLE_POLL_INTERVAL` | no | GitHub: `15m`, Gitea: `GITEA_MQ_POLL_INTERVAL` | Reconcile poll interval for idle repos (no active queue entries). On GitHub this is just a safety net for missed webhooks. Gitea sends no webhook when auto-merge is scheduled, so a longer interval saves API requests but delays those PRs. Forgejo and Gitea < 1.24 ignore it and always use `GITEA_MQ_POLL_INTERVAL` |
 | `GITEA_MQ_CHECK_TIMEOUT` | no | `1h` | Timeout for required checks |
 | `GITEA_MQ_TARGET_BRANCHES` | no | empty (all) | Comma-separated exact branch names eligible for new queue admission. |
 | `GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE` | no | `true` | Skip the merge-branch CI run when a PR is already rebased onto the target branch tip (its own green CI already covers the merged tree) |
@@ -456,7 +454,7 @@ Real-world deployments:
 | `webhookPath` | string | `/webhook` | Webhook endpoint path |
 | `externalUrl` | string | - | URL where Gitea can reach this service (for webhook auto-setup and commit status links) |
 | `pollInterval` | string | `30s` | Poll interval |
-| `idlePollInterval` | string | `15m` | Poll interval for repos without queued entries |
+| `idlePollInterval` | string or null | `null` | Poll interval for repos without queued entries; `null` means `15m` for GitHub and `pollInterval` for Gitea |
 | `priorityLabel` | string | `""` | Label that moves a PR ahead in the queue |
 | `checkTimeout` | string | `1h` | Check timeout |
 | `skipQueueIfUpToDate` | bool | `true` | Skip merge-branch CI for PRs already rebased onto the target tip |

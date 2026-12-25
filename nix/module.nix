@@ -141,12 +141,13 @@ in
     };
 
     idlePollInterval = lib.mkOption {
-      type = lib.types.str;
-      default = "15m";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
       description = ''
-        Reconcile poll interval for repos without queued entries. Gitea sends
-        no webhook when auto-merge is scheduled, so this bounds how long such
-        PRs wait to be picked up.
+        Reconcile poll interval for repos without queued entries. Defaults to
+        15m for GitHub and to `pollInterval` for Gitea. Gitea sends no webhook
+        when auto-merge is scheduled, so there this bounds how long such PRs
+        wait to be picked up. Has no effect on Forgejo and Gitea < 1.24.
       '';
     };
 
@@ -303,7 +304,6 @@ in
         GITEA_MQ_WEBHOOK_PATH = cfg.webhookPath;
         GITEA_MQ_EXTERNAL_URL = cfg.externalUrl;
         GITEA_MQ_POLL_INTERVAL = cfg.pollInterval;
-        GITEA_MQ_IDLE_POLL_INTERVAL = cfg.idlePollInterval;
         GITEA_MQ_CHECK_TIMEOUT = cfg.checkTimeout;
         GITEA_MQ_PRIORITY_LABEL = cfg.priorityLabel;
         GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE = lib.boolToString cfg.skipQueueIfUpToDate;
@@ -313,6 +313,9 @@ in
         GITEA_MQ_DISCOVERY_INTERVAL = cfg.discoveryInterval;
         GITEA_MQ_LOG_LEVEL = cfg.logLevel;
         GITEA_MQ_CACHE_DIR = "/var/cache/gitea-mq";
+      }
+      // lib.optionalAttrs (cfg.idlePollInterval != null) {
+        GITEA_MQ_IDLE_POLL_INTERVAL = cfg.idlePollInterval;
       }
       // lib.optionalAttrs (cfg.repos != [ ]) {
         GITEA_MQ_REPOS = lib.concatStringsSep "," cfg.repos;

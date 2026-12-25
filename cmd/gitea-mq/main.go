@@ -62,7 +62,6 @@ func run() error {
 		"gitea", cfg.Gitea != nil,
 		"github", cfg.Github != nil,
 		"poll_interval", cfg.PollInterval,
-		"idle_poll_interval", cfg.IdlePollInterval,
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
 		"batch_join_window", cfg.BatchJoinWindow,

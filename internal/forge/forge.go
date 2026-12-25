@@ -257,6 +257,9 @@ type Capabilities struct {
 	// webhooks. Without it CI results must be polled, so idle gating is
 	// unsafe.
 	StatusWebhook bool
+	// AutoMergeWebhook: forge sends a webhook when auto-merge is scheduled.
+	// Without it only a poll finds such a PR.
+	AutoMergeWebhook bool
 }
 
 // Forge abstracts all operations gitea-mq performs against a hosting forge.

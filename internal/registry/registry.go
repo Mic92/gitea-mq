@@ -34,7 +34,7 @@ type Deps struct {
 	WebhookSecret       string
 	ExternalURL         string
 	PollInterval        time.Duration
-	IdlePollInterval    time.Duration
+	IdlePollInterval    time.Duration // zero picks a default per forge
 	CheckTimeout        time.Duration
 	FallbackChecks      []string
 	TargetBranches      []string
@@ -46,6 +46,18 @@ type Deps struct {
 	BatchMax            int
 	BatchJoinWindow     time.Duration
 	BisectMaxSteps      int
+}
+
+func (d *Deps) idlePollInterval(caps forge.Capabilities) time.Duration {
+	switch {
+	case d.IdlePollInterval != 0:
+		return d.IdlePollInterval
+	case caps.AutoMergeWebhook:
+		// Only a safety net for deliveries missed during downtime.
+		return 15 * time.Minute
+	default:
+		return d.PollInterval
+	}
 }
 
 // RepoRegistry manages the set of active repos. Thread-safe for concurrent
@@ -168,6 +180,7 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 		cancel: cancel,
 	}
 
+	caps := f.Capabilities()
 	pollerDeps := &poller.Deps{
 		Forge:               f,
 		Queue:               r.deps.Queue,
@@ -185,9 +198,9 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 		CheckTimeout:        r.deps.CheckTimeout,
 		SkipQueueIfUpToDate: r.deps.SkipQueueIfUpToDate,
 		Batch:               batchEngine,
-		IdleGating:          f.Capabilities().StatusWebhook,
+		IdleGating:          caps.StatusWebhook,
 	}
-	go poller.Run(pollerCtx, pollerDeps, r.deps.PollInterval, r.deps.IdlePollInterval)
+	go poller.Run(pollerCtx, pollerDeps, r.deps.PollInterval, r.deps.idlePollInterval(caps))
 
 	r.mu.Lock()
 	if _, exists := r.repos[key]; !exists {

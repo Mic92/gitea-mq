@@ -23,7 +23,7 @@ type Config struct {
 	ExternalURL         string
 	BasePath            string
 	PollInterval        time.Duration
-	IdlePollInterval    time.Duration
+	IdlePollInterval    time.Duration // zero if unset, see registry.Deps
 	CheckTimeout        time.Duration
 	RequiredChecks      []string
 	TargetBranches      []string
@@ -121,11 +121,11 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Idle repos are driven by webhooks; this periodic reconcile is only a
-	// safety net for deliveries missed during downtime, so it can run rarely.
-	cfg.IdlePollInterval, err = parseDurationOrDefault("GITEA_MQ_IDLE_POLL_INTERVAL", 15*time.Minute)
-	if err != nil {
-		return nil, err
+	if os.Getenv("GITEA_MQ_IDLE_POLL_INTERVAL") != "" {
+		cfg.IdlePollInterval, err = parseDurationOrDefault("GITEA_MQ_IDLE_POLL_INTERVAL", 0)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg.CheckTimeout, err = parseDurationOrDefault("GITEA_MQ_CHECK_TIMEOUT", 1*time.Hour)
 	if err != nil {
