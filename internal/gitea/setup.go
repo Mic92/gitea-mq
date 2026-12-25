@@ -8,10 +8,10 @@ import (
 	"slices"
 )
 
-// EnsureBranchProtection adds `gitea-mq` to every branch-protection rule's
-// required status checks if missing. With no rules present it logs a warning
-// (debug on a rerun) and returns nil — gitea-mq can still run, the user just
-// won't get gating.
+// EnsureBranchProtection makes `gitea-mq` a required status check in every
+// branch-protection rule. With no rules present it logs a warning (debug on a
+// rerun) and returns nil — gitea-mq can still run, the user just won't get
+// gating.
 func EnsureBranchProtection(ctx context.Context, client Client, owner, repo string, rerun bool) error {
 	bps, err := client.ListBranchProtections(ctx, owner, repo)
 	if err != nil {
@@ -29,13 +29,17 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 	}
 
 	for _, bp := range bps {
-		if slices.Contains(bp.StatusCheckContexts, "gitea-mq") {
+		listed := slices.Contains(bp.StatusCheckContexts, "gitea-mq")
+		if listed && bp.EnableStatusCheck {
 			slog.Debug("gitea-mq already in required checks",
 				"owner", owner, "repo", repo, "rule", bp.RuleName)
 			continue
 		}
 
-		newContexts := append(slices.Clone(bp.StatusCheckContexts), "gitea-mq")
+		newContexts := slices.Clone(bp.StatusCheckContexts)
+		if !listed {
+			newContexts = append(newContexts, "gitea-mq")
+		}
 		enable := true
 		opts := EditBranchProtectionOpts{
 			EnableStatusCheck:   &enable,
@@ -53,7 +57,7 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 				bp.RuleName, owner, repo, err)
 		}
 
-		slog.Info("added gitea-mq to required status checks",
+		slog.Info("made gitea-mq a required status check",
 			"owner", owner, "repo", repo, "rule", bp.RuleName)
 	}
 
