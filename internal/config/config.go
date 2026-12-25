@@ -57,10 +57,6 @@ type GithubConfig struct {
 	// AllowedOwners limits the App to repos of these users and orgs.
 	// Empty manages every installation.
 	AllowedOwners []string
-	// PollInterval defaults to Config.PollInterval; override via
-	// GITEA_MQ_GITHUB_POLL_INTERVAL when GitHub's higher rate limit
-	// warrants a different cadence.
-	PollInterval time.Duration
 }
 
 func (c *Config) Repos() []forge.RepoRef {
@@ -142,13 +138,6 @@ func Load() (*Config, error) {
 	cfg.DiscoveryInterval, err = parseDurationOrDefault("GITEA_MQ_DISCOVERY_INTERVAL", 5*time.Minute)
 	if err != nil {
 		return nil, err
-	}
-
-	if cfg.Github != nil {
-		cfg.Github.PollInterval, err = parseDurationOrDefault("GITEA_MQ_GITHUB_POLL_INTERVAL", cfg.PollInterval)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	cfg.RequiredChecks = parseList(os.Getenv("GITEA_MQ_REQUIRED_CHECKS"))

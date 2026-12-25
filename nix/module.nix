@@ -28,6 +28,13 @@ let
     ];
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [ "services" "gitea-mq" "github" "pollInterval" ] ''
+      It never had any effect. GitHub repos are polled at
+      services.gitea-mq.pollInterval, or at idlePollInterval while idle.
+    '')
+  ];
+
   options.services.gitea-mq = {
     enable = lib.mkEnableOption "gitea-mq merge queue service";
 
@@ -77,11 +84,6 @@ in
         default = [ ];
         example = [ "my-org" ];
         description = "Users and orgs whose repos are managed. Set this when the App is public, since anyone can install it then. Empty manages every installation.";
-      };
-      pollInterval = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "Override the reconcile poll interval for GitHub. Defaults to `pollInterval`.";
       };
     };
 
@@ -336,9 +338,6 @@ in
         }
         // lib.optionalAttrs (cfg.github.allowedOwners != [ ]) {
           GITEA_MQ_GITHUB_ALLOWED_OWNERS = lib.concatStringsSep "," cfg.github.allowedOwners;
-        }
-        // lib.optionalAttrs (cfg.github.pollInterval != null) {
-          GITEA_MQ_GITHUB_POLL_INTERVAL = cfg.github.pollInterval;
         }
       );
 

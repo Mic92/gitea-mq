@@ -175,10 +175,6 @@ func TestLoad_GithubOnlyOK(t *testing.T) {
 	if !slices.Equal(cfg.Github.AllowedOwners, []string{"org", "other"}) {
 		t.Errorf("Github.AllowedOwners = %v", cfg.Github.AllowedOwners)
 	}
-	// PollInterval inherits the global default.
-	if cfg.Github.PollInterval != 30*time.Second {
-		t.Errorf("Github.PollInterval = %v, want 30s (inherited)", cfg.Github.PollInterval)
-	}
 }
 
 func TestLoad_GithubAppIDWithoutKeyFails(t *testing.T) {
@@ -240,27 +236,6 @@ func TestLoad_IdlePollIntervalDefaultAndOverride(t *testing.T) {
 	}
 	if cfg.IdlePollInterval != 3*time.Minute {
 		t.Errorf("IdlePollInterval = %v, want 3m", cfg.IdlePollInterval)
-	}
-}
-
-func TestLoad_GithubPollIntervalOverride(t *testing.T) {
-	setEnv(t, with(map[string]string{
-		"GITEA_MQ_GITHUB_APP_ID":         "1",
-		"GITEA_MQ_GITHUB_PRIVATE_KEY":    "k",
-		"GITEA_MQ_GITHUB_WEBHOOK_SECRET": "s",
-		"GITEA_MQ_POLL_INTERVAL":         "1m",
-		"GITEA_MQ_GITHUB_POLL_INTERVAL":  "5s",
-	}))
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Github.PollInterval != 5*time.Second {
-		t.Errorf("Github.PollInterval = %v, want 5s", cfg.Github.PollInterval)
-	}
-	if cfg.PollInterval != time.Minute {
-		t.Errorf("PollInterval = %v, want 1m", cfg.PollInterval)
 	}
 }
 
