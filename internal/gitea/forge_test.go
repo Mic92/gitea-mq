@@ -315,6 +315,30 @@ func TestHTTPClient_EditWebhook_OmitsEmptyAuthorizationHeader(t *testing.T) {
 	}
 }
 
+// A rule can still list gitea-mq while its status checks are off.
+func TestForge_EnsureRepoSetup_TurnsOnStatusChecks(t *testing.T) {
+	checks := []string{"ci/old", "gitea-mq"}
+	mock := &gitea.MockClient{
+		ListBranchProtectionsFn: func(_ context.Context, _, _ string) ([]gitea.BranchProtection, error) {
+			return []gitea.BranchProtection{
+				{RuleName: "on", EnableStatusCheck: true, StatusCheckContexts: checks},
+				{RuleName: "off", StatusCheckContexts: checks},
+			}, nil
+		},
+	}
+	if err := newForge(mock).EnsureRepoSetup(t.Context(), "org", "app", forge.SetupConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	edits := mock.CallsTo("EditBranchProtection")
+	if len(edits) != 1 {
+		t.Fatalf("edited %d rules, want 1", len(edits))
+	}
+	name, opts := edits[0].Args[2], edits[0].Args[3].(gitea.EditBranchProtectionOpts)
+	if name != "off" || !*opts.EnableStatusCheck || !slices.Equal(opts.StatusCheckContexts, checks) {
+		t.Errorf("rule %v: enabled = %v, required checks = %v, want off, true and %v", name, *opts.EnableStatusCheck, opts.StatusCheckContexts, checks)
+	}
+}
+
 func TestForge_EnsureRepoSetup_NoExternalURLSkipsWebhook(t *testing.T) {
 	mock := &gitea.MockClient{}
 	f := newForge(mock)

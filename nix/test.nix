@@ -612,12 +612,18 @@ pkgs.testers.runNixOSTest {
     hook_id = json.loads(machine.succeed(api("GET", f"{repo}/hooks", {})))[0]["id"]
     machine.succeed(
         api("POST", f"{repo}/branch_protections", {"rule_name": "later"}),
+        api("POST", f"{repo}/branch_protections", {"rule_name": "off", "status_check_contexts": ["ci/old", "gitea-mq"]}),
         api("DELETE", f"{repo}/hooks/{hook_id}", {}),
     )
     machine.wait_until_succeeds(
         api("GET", f"{repo}/branch_protections/later", {}) + " | grep -q gitea-mq", timeout=30
     )
     machine.wait_until_succeeds(api("GET", f"{repo}/hooks", {}) + " | grep -q localhost:8080", timeout=30)
+    machine.wait_until_succeeds(
+        api("GET", f"{repo}/branch_protections/off", {})
+        + " | jq -e '.enable_status_check and .status_check_contexts == [\"ci/old\", \"gitea-mq\"]'",
+        timeout=30,
+    )
     assert machine.succeed("systemctl show -P MainPID gitea-mq.service") == pid, "gitea-mq was restarted"
   '';
 }
