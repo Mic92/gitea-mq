@@ -66,7 +66,7 @@ func runPollerTicks(ctx context.Context, deps *poller.Deps, n int) {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
-		poller.Run(runCtx, deps, time.Hour, time.Hour)
+		poller.Run(runCtx, deps, time.Hour, 3*time.Hour)
 		close(done)
 	}()
 	for range n {
@@ -680,8 +680,8 @@ func TestPollOnce_GiteaUnavailable_Pauses(t *testing.T) {
 	}
 }
 
-// An idle repo must not hit the forge on every tick: only the startup
-// reconcile runs until the idle interval elapses.
+// An idle repo must not hit the forge on every tick, only once per idle
+// interval.
 func TestRun_IdleRepoSkipsPeriodicPoll(t *testing.T) {
 	deps, mock, _, ctx, _ := setupPollerTest(t)
 	deps.IdleGating = true
@@ -692,11 +692,11 @@ func TestRun_IdleRepoSkipsPeriodicPoll(t *testing.T) {
 		return nil, nil
 	}
 
-	// Long idle interval: idle repo polls only at startup despite ticks.
-	runPollerTicks(ctx, deps, 5)
+	runPollerTicks(ctx, deps, 6)
 
-	if listed != 1 {
-		t.Fatalf("idle repo polled forge %d times, want 1 (startup only)", listed)
+	// Startup poll plus ticks 3 and 6.
+	if listed != 3 {
+		t.Fatalf("idle repo polled forge %d times, want 3", listed)
 	}
 }
 
