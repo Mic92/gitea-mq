@@ -461,5 +461,78 @@ pkgs.testers.runNixOSTest {
         "curl -sf http://localhost:8080/ | grep -q 'otheruser/other-repo'",
         timeout=60,
     )
+
+    # --- Upgrade: a webhook from an older version gets the PR events ---
+    # Both PRs only wait for an approval when gitea-mq starts, so its first poll
+    # cannot queue them. The next one is an hour away: only the approval's webhook
+    # can. new-hook has no webhook yet and is the control.
+    machine.systemctl("stop gitea-mq.service")
+
+    def api(method, path, data):
+        return (
+            f"curl -sf -X {method} 'http://localhost:3000/api/v1/{path}' "
+            f"-H 'Authorization: token {token}' "
+            f"-H 'Content-Type: application/json' "
+            f"-d '{json.dumps(data)}'"
+        )
+
+    for name in ["new-hook", "old-hook"]:
+        repo = f"repos/testuser/{name}"
+        machine.succeed(
+            api("POST", "user/repos", {"name": name, "auto_init": True, "default_branch": "main"}),
+            api("PUT", f"{repo}/topics/merge-queue", {}),
+            api("PUT", f"{repo}/collaborators/otheruser", {"permission": "write"}),
+            api("POST", f"{repo}/branch_protections", {"branch_name": "main", "required_approvals": 1}),
+            api("POST", f"{repo}/contents/test.txt", {
+                "content": "dGVzdA==", "message": "add test file", "new_branch": "feature",
+            }),
+            api("POST", f"{repo}/pulls", {"title": "Test PR", "head": "feature", "base": "main"}),
+        )
+        machine.wait_until_succeeds(api("POST", f"{repo}/pulls/1/merge", {
+            "Do": "merge", "merge_when_checks_succeed": True,
+        }))
+
+    machine.succeed(api("POST", "repos/testuser/old-hook/hooks", {
+        "type": "gitea",
+        "events": ["status"],
+        "active": True,
+        "config": {
+            "url": "http://localhost:8080/webhook/gitea",
+            "content_type": "json",
+            "secret": "test-webhook-secret",
+        },
+    }))
+
+    machine.succeed(
+        "printf '[Service]\\nEnvironment=GITEA_MQ_POLL_INTERVAL=1h GITEA_MQ_DISCOVERY_INTERVAL=1h\\n' "
+        "| systemctl edit --runtime --stdin gitea-mq.service"
+    )
+    machine.systemctl("start gitea-mq.service")
+    # The forge does not retry a refused webhook.
+    machine.wait_for_open_port(8080)
+
+    for name in ["new-hook", "old-hook"]:
+        machine.wait_until_succeeds(
+            api("GET", f"repos/testuser/{name}/commits/feature/statuses", {})
+            + " | grep -q 'Waiting for approvals'",
+            timeout=30,
+        )
+        machine.wait_until_succeeds(
+            api("GET", f"repos/testuser/{name}/issues/1/labels", {}) + " | grep -q mq/waiting",
+            timeout=30,
+        )
+        machine.succeed(
+            f"journalctl -I -u gitea-mq.service | grep 'poller started.* repo={name} interval=1h0m0s '"
+        )
+    # The label sends an event of its own, which must not arrive after the approval.
+    machine.succeed("sleep 5")
+
+    for name in ["new-hook", "old-hook"]:
+        with subtest(f"approval queues the PR in {name}"):
+            machine.succeed(api("POST", f"repos/testuser/{name}/pulls/1/reviews?sudo=otheruser", {"event": "APPROVED"}))
+            machine.wait_until_succeeds(
+                f"curl -sf http://localhost:8080/repo/testuser/{name} | grep -q 'PR #1'",
+                timeout=30,
+            )
   '';
 }
