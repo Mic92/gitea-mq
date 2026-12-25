@@ -26,7 +26,7 @@ func TestGiteaEnsureWebhookSubscribesPREvents(t *testing.T) {
 
 	client := gitea.NewHTTPClient(giteaServer.URL, api.Token)
 	const url = "https://mq.example.com/webhook/gitea"
-	if err := gitea.EnsureWebhook(ctx, client, "testuser", repoName, url, "s3cret"); err != nil {
+	if err := gitea.EnsureWebhook(ctx, client, "testuser", repoName, url, "s3cret", true); err != nil {
 		t.Fatalf("EnsureWebhook: %v", err)
 	}
 

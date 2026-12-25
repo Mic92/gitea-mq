@@ -49,6 +49,8 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 }
 
 // PR events trigger an immediate reconcile instead of waiting for the next poll.
+// EnsureWebhook only checks for status and pull_request, so extend it when adding
+// events that those do not cover.
 var webhookEvents = []string{
 	"status",
 	"pull_request",
@@ -58,20 +60,39 @@ var webhookEvents = []string{
 	"pull_request_review_rejected",
 }
 
-// EnsureWebhook creates a webhook pointing at webhookURL unless one already
-// exists with that URL.
-func EnsureWebhook(ctx context.Context, client Client, owner, repo, webhookURL, secret string) error {
+// EnsureWebhook creates a webhook pointing at webhookURL, or adds our events to
+// an existing one that lacks them. An inactive webhook stays inactive, as
+// someone may have turned it off on purpose.
+func EnsureWebhook(ctx context.Context, client Client, owner, repo, webhookURL, secret string, statusWebhook bool) error {
 	hooks, err := client.ListWebhooks(ctx, owner, repo)
 	if err != nil {
 		return fmt.Errorf("list webhooks for %s/%s: %w", owner, repo, err)
 	}
 
 	for _, h := range hooks {
-		if h.Config["url"] == webhookURL {
+		if h.Config["url"] != webhookURL {
+			continue
+		}
+
+		// Sending "pull_request" turns on all pull request events, so it stands
+		// for them. Servers without status webhooks never report "status".
+		if slices.Contains(h.Events, "pull_request") && (!statusWebhook || slices.Contains(h.Events, "status")) {
 			slog.Debug("webhook already exists",
 				"owner", owner, "repo", repo, "url", webhookURL)
 			return nil
 		}
+
+		opts := EditWebhookOpts{
+			Events:              slices.Concat(h.Events, webhookEvents),
+			BranchFilter:        h.BranchFilter,
+			AuthorizationHeader: h.AuthorizationHeader,
+		}
+		if err := client.EditWebhook(ctx, owner, repo, h.ID, opts); err != nil {
+			return fmt.Errorf("add events to webhook for %s/%s: %w", owner, repo, err)
+		}
+
+		slog.Info("added missing events to webhook", "owner", owner, "repo", repo, "url", webhookURL)
+		return nil
 	}
 
 	opts := CreateWebhookOpts{

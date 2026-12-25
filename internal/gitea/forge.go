@@ -413,7 +413,7 @@ func (f *giteaForge) EnsureRepoSetup(ctx context.Context, owner, name string, cf
 		return nil
 	}
 	webhookURL := strings.TrimRight(cfg.ExternalURL, "/") + "/webhook/gitea"
-	return EnsureWebhook(ctx, f.client, owner, name, webhookURL, cfg.WebhookSecret)
+	return EnsureWebhook(ctx, f.client, owner, name, webhookURL, cfg.WebhookSecret, f.Capabilities().StatusWebhook)
 }
 
 func (f *giteaForge) MergeHold(ctx context.Context, owner, name string, number int64, base string) (string, error) {

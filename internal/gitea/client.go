@@ -127,6 +127,9 @@ type Webhook struct {
 	Config map[string]string `json:"config"`
 	Events []string          `json:"events"`
 	Active bool              `json:"active"`
+	// Always empty on Gitea >= 1.27, which treats it as a secret.
+	AuthorizationHeader string `json:"authorization_header"`
+	BranchFilter        string `json:"branch_filter"`
 }
 
 // EditBranchProtectionOpts holds options for editing branch protection.
@@ -134,6 +137,16 @@ type Webhook struct {
 type EditBranchProtectionOpts struct {
 	EnableStatusCheck   *bool    `json:"enable_status_check,omitempty"`
 	StatusCheckContexts []string `json:"status_check_contexts"`
+}
+
+// EditWebhookOpts holds options for editing a webhook via
+// PATCH /repos/{owner}/{repo}/hooks/{id}. Forgejo and Gitea < 29 reset all of
+// these when they are left out, but keep the URL, secret and active flag.
+type EditWebhookOpts struct {
+	Events       []string `json:"events"`
+	BranchFilter string   `json:"branch_filter"`
+	// Gitea >= 29 keeps the header if this is left out, but clears it on "".
+	AuthorizationHeader string `json:"authorization_header,omitempty"`
 }
 
 // CreateWebhookOpts holds options for creating a webhook via
@@ -294,6 +307,10 @@ type Client interface {
 	// ListWebhooks lists all webhooks for a repository.
 	// GET /repos/{owner}/{repo}/hooks
 	ListWebhooks(ctx context.Context, owner, repo string) ([]Webhook, error)
+
+	// EditWebhook updates a webhook.
+	// PATCH /repos/{owner}/{repo}/hooks/{id}
+	EditWebhook(ctx context.Context, owner, repo string, id int64, opts EditWebhookOpts) error
 
 	// CreateWebhook creates a webhook on a repository.
 	// POST /repos/{owner}/{repo}/hooks

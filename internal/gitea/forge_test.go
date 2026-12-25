@@ -2,7 +2,10 @@ package gitea_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -223,6 +226,91 @@ func TestForge_EnsureRepoSetup_BuildsWebhookURL(t *testing.T) {
 	}
 	if opts.Config["secret"] != "s3cret" {
 		t.Error("webhook secret not passed through")
+	}
+}
+
+func TestForge_EnsureRepoSetup_AddsMissingWebhookEvents(t *testing.T) {
+	cases := []struct {
+		name    string
+		version string
+		have    []string
+		edits   int
+	}{
+		{"created before PR events", "1.24.0", []string{"status", "push"}, 1},
+		{"created before the server had status webhooks", "1.24.0", []string{"pull_request"}, 1},
+		{"server without status webhooks", "1.22.0", []string{"pull_request"}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &gitea.MockClient{
+				ServerVersionFn: func(context.Context) (string, error) { return tc.version, nil },
+				ListWebhooksFn: func(context.Context, string, string) ([]gitea.Webhook, error) {
+					return []gitea.Webhook{
+						{ID: 1, Config: map[string]string{"url": "https://ci.example.com"}},
+						{ID: 2, Config: map[string]string{"url": "https://mq.example.com/webhook/gitea"}, Events: tc.have, BranchFilter: "main", AuthorizationHeader: "Bearer x"},
+					}, nil
+				},
+			}
+			err := newForge(mock).EnsureRepoSetup(context.Background(), "org", "app",
+				forge.SetupConfig{ExternalURL: "https://mq.example.com"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			edits := mock.CallsTo("EditWebhook")
+			if len(edits) != tc.edits {
+				t.Fatalf("got %d EditWebhook calls, want %d", len(edits), tc.edits)
+			}
+			if tc.edits == 0 {
+				return
+			}
+			if id := edits[0].Args[2].(int64); id != 2 {
+				t.Errorf("edited webhook %d, want 2", id)
+			}
+			opts := edits[0].Args[3].(gitea.EditWebhookOpts)
+			for _, want := range append(tc.have, "status", "pull_request") {
+				if !slices.Contains(opts.Events, want) {
+					t.Errorf("events %v missing %q", opts.Events, want)
+				}
+			}
+			if opts.BranchFilter != "main" || opts.AuthorizationHeader != "Bearer x" {
+				t.Errorf("branch filter or authorization header not kept: %+v", opts)
+			}
+		})
+	}
+}
+
+func TestForge_EnsureRepoSetup_ReturnsWebhookEditError(t *testing.T) {
+	errEdit := errors.New("boom")
+	mock := &gitea.MockClient{
+		ListWebhooksFn: func(context.Context, string, string) ([]gitea.Webhook, error) {
+			return []gitea.Webhook{{Config: map[string]string{"url": "https://mq.example.com/webhook/gitea"}}}, nil
+		},
+		EditWebhookFn: func(context.Context, string, string, int64, gitea.EditWebhookOpts) error { return errEdit },
+	}
+	err := newForge(mock).EnsureRepoSetup(context.Background(), "org", "app",
+		forge.SetupConfig{ExternalURL: "https://mq.example.com"})
+	if !errors.Is(err, errEdit) {
+		t.Errorf("err = %v, want %v", err, errEdit)
+	}
+}
+
+func TestHTTPClient_EditWebhook_OmitsEmptyAuthorizationHeader(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	err := gitea.NewHTTPClient(srv.URL, "").EditWebhook(context.Background(), "org", "app", 1,
+		gitea.EditWebhookOpts{Events: []string{"status"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := body["authorization_header"]; sent || body["events"] == nil {
+		t.Errorf("request = %v, want events but no authorization_header", body)
 	}
 }
 

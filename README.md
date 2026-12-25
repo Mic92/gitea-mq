@@ -258,7 +258,8 @@ On startup, gitea-mq configures each managed repository:
 
 - Gitea: adds `gitea-mq` as a required status check to all existing branch
   protection rules and creates a webhook for `status` and pull request events
-  pointed at the service. Existing hooks are not modified.
+  pointed at the service. If that webhook already exists, missing events are
+  added to it.
 - GitHub: enables `allow_auto_merge` and creates a `gitea-mq` repository
   ruleset that requires the `gitea-mq` check on the default branch (the App and
   repo admins are bypass actors). Add further target branches to the ruleset's

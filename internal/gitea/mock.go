@@ -47,6 +47,7 @@ type MockClient struct {
 	ListBranchProtectionsFn     func(ctx context.Context, owner, repo string) ([]BranchProtection, error)
 	EditBranchProtectionFn      func(ctx context.Context, owner, repo, name string, opts EditBranchProtectionOpts) error
 	ListWebhooksFn              func(ctx context.Context, owner, repo string) ([]Webhook, error)
+	EditWebhookFn               func(ctx context.Context, owner, repo string, id int64, opts EditWebhookOpts) error
 	CreateWebhookFn             func(ctx context.Context, owner, repo string, opts CreateWebhookOpts) error
 	ServerVersionFn             func(ctx context.Context) (string, error)
 	IsForgejoFn                 func(ctx context.Context) (bool, error)
@@ -377,6 +378,16 @@ func (m *MockClient) ListWebhooks(ctx context.Context, owner, repo string) ([]We
 	}
 
 	return nil, nil
+}
+
+func (m *MockClient) EditWebhook(ctx context.Context, owner, repo string, id int64, opts EditWebhookOpts) error {
+	m.record("EditWebhook", owner, repo, id, opts)
+
+	if m.EditWebhookFn != nil {
+		return m.EditWebhookFn(ctx, owner, repo, id, opts)
+	}
+
+	return nil
 }
 
 func (m *MockClient) CreateWebhook(ctx context.Context, owner, repo string, opts CreateWebhookOpts) error {

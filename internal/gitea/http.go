@@ -776,6 +776,13 @@ func (c *HTTPClient) ListWebhooks(ctx context.Context, owner, repo string) ([]We
 		fmt.Sprintf("list webhooks for %s/%s", owner, repo))
 }
 
+// EditWebhook updates a webhook.
+// PATCH /repos/{owner}/{repo}/hooks/{id}
+func (c *HTTPClient) EditWebhook(ctx context.Context, owner, repo string, id int64, opts EditWebhookOpts) error {
+	return c.doDiscard(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/%s/hooks/%d", owner, repo, id), opts,
+		fmt.Sprintf("edit webhook %d in %s/%s", id, owner, repo))
+}
+
 // CreateWebhook creates a webhook on a repository.
 // POST /repos/{owner}/{repo}/hooks
 func (c *HTTPClient) CreateWebhook(ctx context.Context, owner, repo string, opts CreateWebhookOpts) error {
