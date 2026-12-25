@@ -418,12 +418,32 @@ pkgs.testers.runNixOSTest {
         timeout=30,
     )
 
+    def api(method, path, data):
+        return (
+            f"curl -sf -X {method} 'http://localhost:3000/api/v1/{path}' "
+            f"-H 'Authorization: token {token}' "
+            f"-H 'Content-Type: application/json' "
+            f"-d '{json.dumps(data)}'"
+        )
+
     # --- Topic-based discovery ---
     machine.succeed(
         f"curl -sf -X POST http://localhost:3000/api/v1/user/repos "
         f"-H 'Authorization: token {token}' "
         f"-H 'Content-Type: application/json' "
         f"-d '{{\"name\": \"discovered-repo\", \"auto_init\": true, \"default_branch\": \"main\"}}'"
+    )
+    # The forge returns all 50 rules at once, which must not look like a full
+    # page with more to come. Forgejo and Gitea < 1.26 need the slash escaped.
+    repo = "repos/testuser/discovered-repo"
+    machine.succeed(
+        api("POST", f"{repo}/branches", {"new_branch_name": "release/1"}),
+        api("POST", f"{repo}/contents/test.txt", {
+            "content": "dGVzdA==", "message": "add test file", "new_branch": "feature",
+        }),
+        *[api("POST", f"{repo}/branch_protections", {
+            "rule_name": f"release/{i}", "enable_status_check": True, "status_check_contexts": ["ci/build"],
+        }) for i in range(1, 51)],
     )
     machine.succeed(
         f"curl -sf -X PUT 'http://localhost:3000/api/v1/repos/testuser/discovered-repo/topics/merge-queue' "
@@ -433,6 +453,24 @@ pkgs.testers.runNixOSTest {
     # Wait for the discovery loop to pick it up and show it on the dashboard.
     machine.wait_until_succeeds(
         "curl -sf http://localhost:8080/ | grep -q 'testuser/discovered-repo'",
+        timeout=30,
+    )
+    machine.succeed(
+        api("GET", f"{repo}/branch_protections", {})
+        + " | jq -e 'length == 50 and all(.status_check_contexts | index(\"gitea-mq\"))'"
+    )
+
+    # The queue must find the rule too, or the green ci/other is enough for it.
+    pr = json.loads(machine.succeed(
+        api("POST", f"{repo}/pulls", {"title": "Release PR", "head": "feature", "base": "release/1"})
+    ))
+    machine.wait_until_succeeds(api("POST", f"{repo}/pulls/1/merge", {
+        "Do": "merge", "merge_when_checks_succeed": True,
+    }))
+    machine.succeed(api("POST", f"{repo}/statuses/{pr['head']['sha']}", {"context": "ci/other", "state": "success"}))
+    machine.wait_until_succeeds(
+        api("GET", f"{repo}/commits/feature/statuses", {})
+        + " | grep -q 'Waiting for required check ci/build'",
         timeout=30,
     )
 
@@ -467,14 +505,6 @@ pkgs.testers.runNixOSTest {
     # cannot queue them. The next one is an hour away: only the approval's webhook
     # can. new-hook has no webhook yet and is the control.
     machine.systemctl("stop gitea-mq.service")
-
-    def api(method, path, data):
-        return (
-            f"curl -sf -X {method} 'http://localhost:3000/api/v1/{path}' "
-            f"-H 'Authorization: token {token}' "
-            f"-H 'Content-Type: application/json' "
-            f"-d '{json.dumps(data)}'"
-        )
 
     for name in ["new-hook", "old-hook"]:
         repo = f"repos/testuser/{name}"
