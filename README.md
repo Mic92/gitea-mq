@@ -69,7 +69,6 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_GITHUB_WEBHOOK_SECRET` / `_FILE` | github | - | Webhook secret configured on the GitHub App |
 | `GITEA_MQ_GITHUB_REPOS` | no | - | Comma-separated `owner/repo` list of GitHub repos to manage in addition to all repos the App is installed on |
 | `GITEA_MQ_GITHUB_ALLOWED_OWNERS` | no | - | Comma-separated users and orgs whose repos are managed. Set this when the App is public, since anyone can install it then. Empty manages every installation |
-| `GITEA_MQ_GITHUB_POLL_INTERVAL` | no | `GITEA_MQ_POLL_INTERVAL` | Override the reconcile poll interval for GitHub (its rate limit is much higher) |
 | `GITEA_MQ_DATABASE_URL` / `_FILE` | yes | - | PostgreSQL connection string |
 | `GITEA_MQ_LISTEN_ADDR` | no | `:8080` | HTTP listen address |
 | `GITEA_MQ_WEBHOOK_PATH` | no | `/webhook` | Legacy alias for the Gitea webhook endpoint (the canonical path is `/webhook/gitea`) |
@@ -450,7 +449,6 @@ Real-world deployments:
 | `github.webhookSecretFile` | path | - | File containing the GitHub App webhook secret |
 | `github.repos` | list of strings | `[]` | GitHub repos in addition to all installations |
 | `github.allowedOwners` | list of strings | `[]` | Users and orgs whose repos are managed; empty manages every installation |
-| `github.pollInterval` | string or null | `null` | Override poll interval for GitHub |
 | `repos` | list of strings | `[]` | Repos to manage (`owner/name`); optional when `topic` is set |
 | `topic` | string or null | `null` | Discover repos by Gitea topic |
 | `databaseUrl` | string | `postgres:///gitea-mq?host=/run/postgresql` | PostgreSQL connection string |
