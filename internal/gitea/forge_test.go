@@ -314,6 +314,62 @@ func TestHTTPClient_EditWebhook_OmitsEmptyAuthorizationHeader(t *testing.T) {
 	}
 }
 
+// One rule we cannot edit must not leave the others out, and many slow ones must
+// not use up the time limit before the webhook is created.
+func TestForge_EnsureRepoSetup_ContinuesAfterFailingRule(t *testing.T) {
+	errEdit := errors.New("edit failed")
+	mock := &gitea.MockClient{
+		ListBranchProtectionsFn: func(_ context.Context, _, _ string) ([]gitea.BranchProtection, error) {
+			return []gitea.BranchProtection{{RuleName: "broken"}, {RuleName: "main"}}, nil
+		},
+	}
+	var webhooks int
+	mock.EditBranchProtectionFn = func(_ context.Context, _, _, name string, _ gitea.EditBranchProtectionOpts) error {
+		webhooks = len(mock.CallsTo("CreateWebhook"))
+		if name == "broken" {
+			return errEdit
+		}
+		return nil
+	}
+	f := newForge(mock)
+	err := f.EnsureRepoSetup(t.Context(), "org", "app", forge.SetupConfig{ExternalURL: "https://mq.example.com"})
+	if !errors.Is(err, errEdit) {
+		t.Errorf("err = %v, want %v", err, errEdit)
+	}
+	if n := len(mock.CallsTo("EditBranchProtection")); n != 2 {
+		t.Errorf("tried to edit %d rules, want 2", n)
+	}
+	if webhooks != 1 {
+		t.Errorf("created %d webhooks before the rules, want 1", webhooks)
+	}
+
+	if err := f.EnsureRepoSetup(t.Context(), "org", "app", forge.SetupConfig{}); !errors.Is(err, errEdit) {
+		t.Errorf("without external URL: err = %v, want %v", err, errEdit)
+	}
+}
+
+// Forgejo and Gitea < 1.26 only route rule names without a slash.
+func TestHTTPClient_BranchProtection_EscapesRuleName(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.EscapedPath())
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	c := gitea.NewHTTPClient(srv.URL, "tok")
+	if err := c.EditBranchProtection(t.Context(), "org", "app", "release/1", gitea.EditBranchProtectionOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetBranchProtection(t.Context(), "org", "app", "release/1"); err != nil {
+		t.Fatal(err)
+	}
+	const want = "/api/v1/repos/org/app/branch_protections/release%2F1"
+	if !slices.Equal(paths, []string{want, want}) {
+		t.Errorf("paths = %v, want %s twice", paths, want)
+	}
+}
+
 func TestForge_EnsureRepoSetup_NoExternalURLSkipsWebhook(t *testing.T) {
 	mock := &gitea.MockClient{}
 	f := newForge(mock)

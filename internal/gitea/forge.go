@@ -404,16 +404,15 @@ func (f *giteaForge) Comment(ctx context.Context, owner, name string, number int
 }
 
 func (f *giteaForge) EnsureRepoSetup(ctx context.Context, owner, name string, cfg forge.SetupConfig) error {
-	if err := EnsureBranchProtection(ctx, f.client, owner, name); err != nil {
-		return err
+	var hookErr error
+	// No public URL → Gitea has nowhere to deliver webhooks; the reconcile
+	// poll covers us.
+	if cfg.ExternalURL != "" {
+		webhookURL := strings.TrimRight(cfg.ExternalURL, "/") + "/webhook/gitea"
+		hookErr = EnsureWebhook(ctx, f.client, owner, name, webhookURL, cfg.WebhookSecret, f.Capabilities().StatusWebhook)
 	}
-	if cfg.ExternalURL == "" {
-		// No public URL → Gitea has nowhere to deliver webhooks; the
-		// reconcile poll covers us.
-		return nil
-	}
-	webhookURL := strings.TrimRight(cfg.ExternalURL, "/") + "/webhook/gitea"
-	return EnsureWebhook(ctx, f.client, owner, name, webhookURL, cfg.WebhookSecret, f.Capabilities().StatusWebhook)
+	// Last, as many slow rule edits can use up the time limit.
+	return errors.Join(hookErr, EnsureBranchProtection(ctx, f.client, owner, name))
 }
 
 func (f *giteaForge) MergeHold(ctx context.Context, owner, name string, number int64, base string) (string, error) {

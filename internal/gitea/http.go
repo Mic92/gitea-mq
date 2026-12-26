@@ -350,7 +350,7 @@ func (c *HTTPClient) CancelAutoMerge(ctx context.Context, owner, repo string, in
 // GetBranchProtection returns the branch protection rule for a branch.
 // GET /repos/{owner}/{repo}/branch_protections/{name}
 func (c *HTTPClient) GetBranchProtection(ctx context.Context, owner, repo, branch string) (*BranchProtection, error) {
-	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, branch)
+	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, url.PathEscape(branch))
 
 	resp, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -753,25 +753,34 @@ func IsMergeConflict(err error) bool {
 }
 
 // ListBranchProtections lists all branch protection rules for a repository.
-// Handles pagination.
+// Gitea ignores page and limit here and always returns every rule.
 func (c *HTTPClient) ListBranchProtections(ctx context.Context, owner, repo string) ([]BranchProtection, error) {
-	return paginate[BranchProtection](ctx, c,
-		fmt.Sprintf("/repos/%s/%s/branch_protections?page=%%d&limit=50", owner, repo),
-		fmt.Sprintf("list branch protections for %s/%s", owner, repo))
+	resp, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/branch_protections", owner, repo), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var bps []BranchProtection
+	if err := c.decodeJSON(resp, &bps); err != nil {
+		return nil, fmt.Errorf("list branch protections for %s/%s: %w", owner, repo, err)
+	}
+
+	return bps, nil
 }
 
 // EditBranchProtection updates a branch protection rule.
 // PATCH /repos/{owner}/{repo}/branch_protections/{name}
 func (c *HTTPClient) EditBranchProtection(ctx context.Context, owner, repo, name string, opts EditBranchProtectionOpts) error {
-	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, name)
+	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, url.PathEscape(name))
 
 	return c.doDiscard(ctx, http.MethodPatch, path, opts,
 		fmt.Sprintf("edit branch protection %s in %s/%s", name, owner, repo))
 }
 
-// ListWebhooks lists all webhooks for a repository. Handles pagination.
+// ListWebhooks lists all webhooks for a repository. Handles pagination, also if
+// the server caps pages below 50 items (MAX_RESPONSE_ITEMS).
 func (c *HTTPClient) ListWebhooks(ctx context.Context, owner, repo string) ([]Webhook, error) {
-	return paginate[Webhook](ctx, c,
+	return paginateUntilEmpty[Webhook](ctx, c,
 		fmt.Sprintf("/repos/%s/%s/hooks?page=%%d&limit=50", owner, repo),
 		fmt.Sprintf("list webhooks for %s/%s", owner, repo))
 }
