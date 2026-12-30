@@ -329,6 +329,28 @@ func TestForge_EnsureRepoSetup_NoExternalURLSkipsWebhook(t *testing.T) {
 	}
 }
 
+// Forgejo and Gitea < 1.26 only route rule names without a slash.
+func TestHTTPClient_BranchProtection_EscapesRuleName(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.EscapedPath())
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	c := gitea.NewHTTPClient(srv.URL, "tok")
+	if err := c.EditBranchProtection(t.Context(), "org", "app", "release/1", gitea.EditBranchProtectionOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetBranchProtection(t.Context(), "org", "app", "release/1"); err != nil {
+		t.Fatal(err)
+	}
+	const want = "/api/v1/repos/org/app/branch_protections/release%2F1"
+	if !slices.Equal(paths, []string{want, want}) {
+		t.Errorf("paths = %v, want %s twice", paths, want)
+	}
+}
+
 func TestForge_URLHelpers(t *testing.T) {
 	f := gitea.NewForge(&gitea.MockClient{}, "https://gitea.example.com/")
 	if got := f.RepoHTMLURL("org", "app"); got != "https://gitea.example.com/org/app" {
