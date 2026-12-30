@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -326,6 +327,45 @@ func TestForge_EnsureRepoSetup_NoExternalURLSkipsWebhook(t *testing.T) {
 	}
 	if len(mock.CallsTo("ListBranchProtections")) != 1 {
 		t.Error("branch protection should still run")
+	}
+}
+
+// A rule the server refuses to change stops neither the next one nor the
+// webhook. Any other error would likely hit those too, so it stops the setup.
+func TestForge_EnsureRepoSetup_FailingRule(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		stops bool
+	}{
+		{"refused", &gitea.APIError{StatusCode: http.StatusNotFound}, false},
+		{"server error", &gitea.APIError{StatusCode: http.StatusBadGateway}, true},
+		{"timeout", context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &gitea.MockClient{
+				ListBranchProtectionsFn: func(context.Context, string, string) ([]gitea.BranchProtection, error) {
+					return []gitea.BranchProtection{{RuleName: "failing"}, {RuleName: "main"}}, nil
+				},
+				EditBranchProtectionFn: func(_ context.Context, _, _, name string, _ gitea.EditBranchProtectionOpts) error {
+					if name == "failing" {
+						return fmt.Errorf("edit rule: %w", tc.err)
+					}
+					return nil
+				},
+			}
+			err := newForge(mock).EnsureRepoSetup(t.Context(), "org", "app", forge.SetupConfig{ExternalURL: "https://mq.example.com"})
+			if errors.Is(err, tc.err) != tc.stops {
+				t.Errorf("err = %v, want error: %v", err, tc.stops)
+			}
+			wantEdits, wantHooks := 2, 1
+			if tc.stops {
+				wantEdits, wantHooks = 1, 0
+			}
+			if edits, hooks := len(mock.CallsTo("EditBranchProtection")), len(mock.CallsTo("CreateWebhook")); edits != wantEdits || hooks != wantHooks {
+				t.Errorf("tried %d rules and created %d webhooks, want %d and %d", edits, hooks, wantEdits, wantHooks)
+			}
+		})
 	}
 }
 
