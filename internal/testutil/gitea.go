@@ -132,6 +132,9 @@ LEVEL = Warn
 
 [webhook]
 ALLOWED_HOST_LIST = loopback
+
+[api]
+MAX_RESPONSE_ITEMS = 5
 `, tempDir, port, port)
 
 	if err := os.WriteFile(filepath.Join(customDir, "app.ini"), []byte(appIni), 0o644); err != nil {
