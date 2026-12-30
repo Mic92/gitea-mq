@@ -2,6 +2,7 @@ package gitea
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -37,6 +38,12 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 		}
 
 		if err := client.EditBranchProtection(ctx, owner, repo, bp.RuleName, opts); err != nil {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode/100 == 4 {
+				slog.Warn("server refused to add gitea-mq to branch protection",
+					"owner", owner, "repo", repo, "rule", bp.RuleName, "error", err)
+				continue
+			}
 			return fmt.Errorf("add gitea-mq to branch protection %q in %s/%s: %w",
 				bp.RuleName, owner, repo, err)
 		}
