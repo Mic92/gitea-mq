@@ -165,42 +165,20 @@ func IsNotFound(err error) bool {
 
 // paginate fetches all pages of a Gitea API endpoint that returns a bare
 // JSON array. pathFmt must contain a single %d verb for the page number
-// (e.g. "/user/repos?page=%d&limit=50"). A short page (< 50 items) is
-// treated as the last page, saving a final empty-page request when the
-// data divides evenly. Use this for endpoints whose page size exactly
-// matches the SQL LIMIT — i.e. most of Gitea's list endpoints.
+// (e.g. "/user/repos?page=%d&limit=50").
+//
+// Only an empty page ends the list: servers may send fewer items than we ask
+// for (MAX_RESPONSE_ITEMS) and filter some lists, like reviews, after paging
+// them. An endpoint that ignores the page number would never end.
 func paginate[T any](ctx context.Context, c *HTTPClient, pathFmt, errLabel string) ([]T, error) {
 	return paginateWrapped(ctx, c, pathFmt, errLabel, func(s *[]T) []T { return *s })
-}
-
-// paginateUntilEmpty is like paginate but keeps fetching until a page
-// comes back empty. Use this for endpoints where Gitea applies a
-// post-decode filter after the SQL LIMIT (the timeline endpoint hides
-// CommentTypeCode entries this way), so a non-final page can legitimately
-// be shorter than the limit and "short page = last page" would skip data.
-// Costs one extra HTTP request per call.
-func paginateUntilEmpty[T any](ctx context.Context, c *HTTPClient, pathFmt, errLabel string) ([]T, error) {
-	return paginateWrappedUntilEmpty(ctx, c, pathFmt, errLabel, func(s *[]T) []T { return *s })
 }
 
 // paginateWrapped is paginate for endpoints whose JSON response is a
 // wrapping object instead of a bare array (e.g. /repos/search returns
 // {ok, data: [...]}). extract pulls the page items out of the decoded
-// wrapper. Same EOF contract as paginate.
+// wrapper.
 func paginateWrapped[Wrapper, Item any](ctx context.Context, c *HTTPClient, pathFmt, errLabel string, extract func(*Wrapper) []Item) ([]Item, error) {
-	return paginatePages(ctx, c, pathFmt, errLabel, extract, false)
-}
-
-// paginateWrappedUntilEmpty is paginateUntilEmpty for wrapped responses.
-// Same EOF contract as paginateUntilEmpty.
-func paginateWrappedUntilEmpty[Wrapper, Item any](ctx context.Context, c *HTTPClient, pathFmt, errLabel string, extract func(*Wrapper) []Item) ([]Item, error) {
-	return paginatePages(ctx, c, pathFmt, errLabel, extract, true)
-}
-
-// paginatePages fetches pages until the end-of-data condition: with
-// untilEmpty the loop stops on the first empty page, otherwise a short page
-// (< 50 items) is treated as the last one.
-func paginatePages[Wrapper, Item any](ctx context.Context, c *HTTPClient, pathFmt, errLabel string, extract func(*Wrapper) []Item, untilEmpty bool) ([]Item, error) {
 	var all []Item
 
 	for page := 1; ; page++ {
@@ -217,11 +195,10 @@ func paginatePages[Wrapper, Item any](ctx context.Context, c *HTTPClient, pathFm
 		}
 
 		items := extract(&w)
-		all = append(all, items...)
-
-		if (untilEmpty && len(items) == 0) || (!untilEmpty && len(items) < 50) {
+		if len(items) == 0 {
 			return all, nil
 		}
+		all = append(all, items...)
 	}
 }
 
@@ -234,7 +211,7 @@ type repoSearchResponse struct {
 // Uses the search endpoint which, for site admins, returns repos across the
 // entire instance — not just repos the user owns or collaborates on.
 func (c *HTTPClient) SearchReposByTopic(ctx context.Context, topic string) ([]Repo, error) {
-	return paginateWrappedUntilEmpty(ctx, c,
+	return paginateWrapped(ctx, c,
 		fmt.Sprintf("/repos/search?q=%s&topic=true&page=%%d&limit=50", topic),
 		fmt.Sprintf("search repos by topic %s", topic),
 		func(r *repoSearchResponse) []Repo { return r.Data })
@@ -268,22 +245,21 @@ func (c *HTTPClient) GetPR(ctx context.Context, owner, repo string, index int64)
 // GetPRTimeline returns timeline comments for a pull request.
 // Handles pagination. The endpoint is GET /repos/{owner}/{repo}/issues/{index}/timeline.
 func (c *HTTPClient) GetPRTimeline(ctx context.Context, owner, repo string, index int64) ([]TimelineComment, error) {
-	return paginateUntilEmpty[TimelineComment](ctx, c,
+	return paginate[TimelineComment](ctx, c,
 		fmt.Sprintf("/repos/%s/%s/issues/%d/timeline?page=%%d&limit=50", owner, repo, index),
 		fmt.Sprintf("get PR #%d timeline in %s/%s", index, owner, repo))
 }
 
 // ListIssueDependencies returns the issues and PRs the given one depends on.
-// Gitea filters unreadable ones after paging, so a short page is not the last.
 func (c *HTTPClient) ListIssueDependencies(ctx context.Context, owner, repo string, index int64) ([]Issue, error) {
-	return paginateUntilEmpty[Issue](ctx, c,
+	return paginate[Issue](ctx, c,
 		fmt.Sprintf("/repos/%s/%s/issues/%d/dependencies?page=%%d&limit=50", owner, repo, index),
 		fmt.Sprintf("list dependencies of #%d in %s/%s", index, owner, repo))
 }
 
 // ListPRReviews returns all reviews of a pull request. Handles pagination.
 func (c *HTTPClient) ListPRReviews(ctx context.Context, owner, repo string, index int64) ([]Review, error) {
-	return paginateUntilEmpty[Review](ctx, c,
+	return paginate[Review](ctx, c,
 		fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews?page=%%d&limit=50", owner, repo, index),
 		fmt.Sprintf("list reviews of PR #%d in %s/%s", index, owner, repo))
 }

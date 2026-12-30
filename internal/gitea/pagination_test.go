@@ -60,9 +60,8 @@ func encodeWrapped(w http.ResponseWriter, items []int) {
 	_ = json.NewEncoder(w).Encode(itemsWrapper{Meta: "ignored", Items: items})
 }
 
-// paginate stops as soon as a page returns fewer than 50 items.
-func TestPaginate_StopsOnShortPage(t *testing.T) {
-	stub := newPageStub(t, map[int]int{1: 50, 2: 25})
+func TestPaginate_IgnoresShortPagesStopsOnEmpty(t *testing.T) {
+	stub := newPageStub(t, map[int]int{1: 25, 2: 25, 3: 0})
 	srv := httptest.NewServer(stub.handler(encodeBare))
 	defer srv.Close()
 
@@ -72,40 +71,16 @@ func TestPaginate_StopsOnShortPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(got) != 75 {
-		t.Errorf("got %d items, want 75", len(got))
-	}
-	if want := []string{"1", "2"}; !slices.Equal(stub.requests, want) {
-		t.Errorf("requests = %v, want %v (must stop after short page)", stub.requests, want)
-	}
-}
-
-// paginateUntilEmpty ignores short pages and only stops on an empty page.
-// This is the contract that makes it safe against endpoints that post-filter
-// after the SQL LIMIT (e.g. the timeline endpoint).
-func TestPaginateUntilEmpty_IgnoresShortPagesStopsOnEmpty(t *testing.T) {
-	stub := newPageStub(t, map[int]int{1: 25, 2: 25, 3: 0})
-	srv := httptest.NewServer(stub.handler(encodeBare))
-	defer srv.Close()
-
-	c := NewHTTPClient(srv.URL, "tok")
-	got, err := paginateUntilEmpty[int](context.Background(), c, "/api/v1/things?page=%d&limit=50", "list things")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(got) != 50 {
-		t.Errorf("got %d items, want 50", len(got))
+	if len(got) != 50 || !slices.IsSorted(got) {
+		t.Errorf("got %d items, want 50 in page order: %v", len(got), got)
 	}
 	if want := []string{"1", "2", "3"}; !slices.Equal(stub.requests, want) {
 		t.Errorf("requests = %v, want %v (must NOT stop on short page)", stub.requests, want)
 	}
 }
 
-// paginateWrapped decodes a wrapping object and uses the extract callback to
-// pull out the page items. Same EOF contract as paginate (stop on short).
-func TestPaginateWrapped_ExtractsAndStopsOnShortPage(t *testing.T) {
-	stub := newPageStub(t, map[int]int{1: 50, 2: 5})
+func TestPaginateWrapped_IgnoresShortPagesStopsOnEmpty(t *testing.T) {
+	stub := newPageStub(t, map[int]int{1: 10, 2: 10, 3: 0})
 	srv := httptest.NewServer(stub.handler(encodeWrapped))
 	defer srv.Close()
 
@@ -117,35 +92,8 @@ func TestPaginateWrapped_ExtractsAndStopsOnShortPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(got) != 55 {
-		t.Errorf("got %d items, want 55", len(got))
-	}
-	if got[0] != 1000 || got[49] != 1049 || got[50] != 2000 || got[54] != 2004 {
-		t.Errorf("unexpected items at boundaries: %v ... %v", got[:3], got[len(got)-3:])
-	}
-	if want := []string{"1", "2"}; !slices.Equal(stub.requests, want) {
-		t.Errorf("requests = %v, want %v", stub.requests, want)
-	}
-}
-
-// paginateWrappedUntilEmpty combines wrapped-object extraction with the
-// stop-on-empty contract: the helper must walk past short non-final pages
-// AND apply the extract callback on each one.
-func TestPaginateWrappedUntilEmpty_IgnoresShortPagesStopsOnEmpty(t *testing.T) {
-	stub := newPageStub(t, map[int]int{1: 10, 2: 10, 3: 0})
-	srv := httptest.NewServer(stub.handler(encodeWrapped))
-	defer srv.Close()
-
-	c := NewHTTPClient(srv.URL, "tok")
-	got, err := paginateWrappedUntilEmpty(context.Background(), c,
-		"/api/v1/wrapped?page=%d&limit=50", "wrapped",
-		func(w *itemsWrapper) []int { return w.Items })
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(got) != 20 {
-		t.Errorf("got %d items, want 20", len(got))
+	if len(got) != 20 || !slices.IsSorted(got) {
+		t.Errorf("got %d items, want 20 in page order: %v", len(got), got)
 	}
 	if want := []string{"1", "2", "3"}; !slices.Equal(stub.requests, want) {
 		t.Errorf("requests = %v, want %v (must NOT stop on short page)", stub.requests, want)
