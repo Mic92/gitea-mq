@@ -350,7 +350,7 @@ func (c *HTTPClient) CancelAutoMerge(ctx context.Context, owner, repo string, in
 // GetBranchProtection returns the branch protection rule for a branch.
 // GET /repos/{owner}/{repo}/branch_protections/{name}
 func (c *HTTPClient) GetBranchProtection(ctx context.Context, owner, repo, branch string) (*BranchProtection, error) {
-	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, branch)
+	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, url.PathEscape(branch))
 
 	resp, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -771,7 +771,7 @@ func (c *HTTPClient) ListBranchProtections(ctx context.Context, owner, repo stri
 // EditBranchProtection updates a branch protection rule.
 // PATCH /repos/{owner}/{repo}/branch_protections/{name}
 func (c *HTTPClient) EditBranchProtection(ctx context.Context, owner, repo, name string, opts EditBranchProtectionOpts) error {
-	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, name)
+	path := fmt.Sprintf("/repos/%s/%s/branch_protections/%s", owner, repo, url.PathEscape(name))
 
 	return c.doDiscard(ctx, http.MethodPatch, path, opts,
 		fmt.Sprintf("edit branch protection %s in %s/%s", name, owner, repo))
