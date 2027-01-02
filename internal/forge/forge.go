@@ -44,6 +44,20 @@ type MergeStacker interface {
 	StackMerges(ctx context.Context, owner, repo, base string, heads []string, branch string) (tip string, steps []MergeStep, err error)
 }
 
+// Pick is a PR to squash onto a batch branch.
+type Pick struct {
+	Head   string
+	Number int64
+	Title  string
+}
+
+// LinearBuilder is implemented by forges that can squash PRs onto a batch
+// branch. steps has one result per PR. err is a *PushDeniedError if the forge
+// refused the push.
+type LinearBuilder interface {
+	BuildLinear(ctx context.Context, owner, repo, base string, picks []Pick, branch string) (tip string, steps []MergeStep, err error)
+}
+
 func (e *PushDeniedError) Error() string {
 	return fmt.Sprintf("forge: push to %s denied: %s", e.Branch, e.Message)
 }

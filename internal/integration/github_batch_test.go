@@ -50,7 +50,7 @@ func TestGithub_BatchFlow_Green(t *testing.T) {
 	if err := app.Refresh(ctx); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
-	f := githubpkg.NewForge(app, "")
+	f := githubpkg.NewForge(app, "", nil)
 
 	pool := testutil.TestDB(t)
 	svc := queue.NewService(pool)

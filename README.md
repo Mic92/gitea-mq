@@ -82,6 +82,7 @@ Variables marked `/ _FILE` can instead be read from the file named by
 | `GITEA_MQ_LABEL_PREFIX` | no | `mq/` | Prefix of the queue state labels set on PRs (see [Queue labels](#queue-labels)); set to `none` to disable |
 | `GITEA_MQ_BATCH_MAX` | no | `1` | Max PRs tested together as one batch. `1` = batching off (legacy behaviour). `0` = everything currently queued |
 | `GITEA_MQ_BATCH_JOIN_WINDOW` | no | `0` | How long a building batch still accepts newly queued PRs, e.g. `2m` (see [Batching](#batching-bors-style)). `0` = off |
+| `GITEA_MQ_BATCH_LINEAR` | no | `false` | Squash each PR of a batch instead of merging it (see [Batching](#batching-bors-style)). Needs `GITEA_MQ_BATCH_MAX` ≠ 1 |
 | `GITEA_MQ_BISECT_MAX_STEPS` | no | `0` | Cap on CI builds spent bisecting one batch. `0` = unlimited |
 | `GITEA_MQ_REFRESH_INTERVAL` | no | `10s` | Dashboard auto-refresh interval |
 | `GITEA_MQ_DISCOVERY_INTERVAL` | no | `5m` | How often to re-scan Gitea topics and GitHub installations, and to rerun the [auto-setup](#auto-setup) of Gitea repos |
@@ -114,6 +115,17 @@ joins it instead of waiting for the next one. Each join restarts the batch's CI
 and the window, so keep it short relative to your CI time. Full or bisecting
 batches and stacks are not joined.
 
+With `GITEA_MQ_BATCH_LINEAR=true`, PRs are squashed instead of merged. The
+target branch gets one commit per PR and no merge commits. A PR with a single
+commit keeps its commit message. Otherwise the message is the PR title followed
+by a list of the commits.
+
+- Landed PRs show as closed instead of merged. A comment names the commit.
+- To land PRs that change `.github/workflows/`, the GitHub App needs the
+  **Workflows: read and write** permission.
+- GitHub stacks are not squashed by gitea-mq. GitHub merges them.
+- `GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE` has no effect.
+
 Trade-offs and prerequisites:
 
 - gitea-mq must be allowed to push to the protected target branch.
@@ -124,7 +136,7 @@ Trade-offs and prerequisites:
     naming the branch and the user to add.
 - Batched PRs land as **merge commits** regardless of the repo's configured
   merge style. A single PR that already contains the target tip is landed
-  by fast-forwarding to its head (no merge commit, no extra CI run). Repos that mandate squash/rebase should leave `BATCH_MAX=1`.
+  by fast-forwarding to its head (no merge commit, no extra CI run). Repos that mandate squash/rebase should set `GITEA_MQ_BATCH_LINEAR=true` or leave `BATCH_MAX=1`.
 - A GitHub stack is tested alone and landed by GitHub's atomic stack merge
   instead of a fast-forward, which would leave every member above the bottom
   open. The repo's merge method decides the resulting commits.

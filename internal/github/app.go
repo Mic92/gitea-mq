@@ -119,6 +119,17 @@ func (a *App) installationClient(id int64) (*gh.Client, error) {
 	return c, nil
 }
 
+// repoToken returns an installation token for git over HTTPS.
+func (a *App) repoToken(ctx context.Context, owner, name string) (string, error) {
+	id, err := a.installationID(owner, name)
+	if err != nil {
+		return "", err
+	}
+	itr := ghinstallation.NewFromAppsTransport(a.atr, id)
+	itr.BaseURL = a.baseURL
+	return itr.Token(ctx)
+}
+
 // Refresh repopulates the repo→installation map from the App's current
 // installations. Called at startup and on installation* webhooks so newly
 // installed repos become routable without restart.
@@ -191,12 +202,20 @@ func (a *App) Repos() []forge.RepoRef {
 	return out
 }
 
-func (a *App) ClientForRepo(owner, name string) (*gh.Client, error) {
+func (a *App) installationID(owner, name string) (int64, error) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	id, ok := a.repoInstall[owner+"/"+name]
-	a.mu.Unlock()
 	if !ok {
-		return nil, fmt.Errorf("github: no installation covers %s/%s", owner, name)
+		return 0, fmt.Errorf("github: no installation covers %s/%s", owner, name)
+	}
+	return id, nil
+}
+
+func (a *App) ClientForRepo(owner, name string) (*gh.Client, error) {
+	id, err := a.installationID(owner, name)
+	if err != nil {
+		return nil, err
 	}
 	return a.installationClient(id)
 }

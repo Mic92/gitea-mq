@@ -25,7 +25,12 @@ import (
 // the only test that exercises the Gitea adapter end-to-end through the batch
 // engine; the ghfake batch test covers the engine wiring, the unit tests cover
 // the primitives.
-func TestGitea_BatchFlow_Green(t *testing.T) {
+func TestGitea_BatchFlow_Green(t *testing.T) { giteaBatchFlow(t, "batch-e2e", false) }
+
+func TestGitea_BatchFlow_Linear(t *testing.T) { giteaBatchFlow(t, "linear-e2e", true) }
+
+func giteaBatchFlow(t *testing.T, repoName string, linear bool) {
+	t.Helper()
 	gs := testutil.GiteaInstance()
 	if gs == nil {
 		t.Skip("gitea server not available")
@@ -40,7 +45,6 @@ func TestGitea_BatchFlow_Green(t *testing.T) {
 	c := gitea.NewHTTPClient(gs.URL, api.Token)
 	f := gitea.NewForge(c, gs.URL)
 
-	const repoName = "batch-e2e"
 	api.MustDo(t, "POST", "/user/repos",
 		`{"name": "`+repoName+`", "auto_init": false, "default_branch": "main"}`)
 	if err := gs.PatchRepoHooks("testuser", repoName); err != nil {
@@ -95,7 +99,7 @@ func TestGitea_BatchFlow_Green(t *testing.T) {
 	repo, _ := svc.GetOrCreateRepo(ctx, "gitea", "testuser", repoName)
 	eng := &batch.Engine{
 		Forge: f, Queue: svc, Owner: "testuser", Repo: repoName, RepoID: repo.ID,
-		BatchMax: 0, MergedPollInterval: 200 * time.Millisecond, MergedPollAttempts: 15,
+		BatchMax: 0, Linear: linear, MergedPollInterval: 200 * time.Millisecond, MergedPollAttempts: 15,
 	}
 	pollerDeps := &poller.Deps{
 		Forge: f, Queue: svc, RepoID: repo.ID, Owner: "testuser", Repo: repoName,
@@ -109,7 +113,7 @@ func TestGitea_BatchFlow_Green(t *testing.T) {
 	hooks := webhook.Handler(secret,
 		webhook.MapRepoLookup{"gitea:testuser/" + repoName: {Deps: monDeps}}, svc)
 
-	// --- Poll: enqueue 2, form batch via StackMerges, push gitea-mq/batch/<id> ---
+	// --- Poll: enqueue 2, form batch, push gitea-mq/batch/<id> ---
 	if r, err := poller.PollOnce(ctx, pollerDeps); err != nil {
 		t.Fatalf("PollOnce: %v", err)
 	} else if len(r.Errors) != 0 {

@@ -121,7 +121,7 @@ func TestAdd_IdlePollInterval(t *testing.T) {
 		{"Gitea", giteaCaps, 0, true},
 		{"Gitea with the interval set", giteaCaps, time.Hour, false},
 		{"Gitea without status webhooks", forge.Capabilities{}, time.Hour, true},
-		{"GitHub", github.NewForge(nil, "").Capabilities(), 0, false},
+		{"GitHub", github.NewForge(nil, "", nil).Capabilities(), 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			polls := make(chan struct{}, 100)
