@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	gh "github.com/google/go-github/v84/github"
 
@@ -559,37 +561,62 @@ type asyncMergeResult struct {
 	Status  string `json:"status"` // pending, merged, enqueued, failed
 	Details struct {
 		Message string `json:"message"`
+		UUID    string `json:"uuid"`
 	} `json:"details"`
+}
+
+// asyncMergeWait bounds how long MergePR follows a merge: 40 stack members
+// took about 90s.
+const asyncMergeWait = 2 * time.Minute
+
+// asyncMerge calls a merge-async endpoint. go-github reports 202 as an error.
+func asyncMerge(ctx context.Context, c *gh.Client, method, url string, body any) (res asyncMergeResult, resp *gh.Response, err error) {
+	req, err := c.NewRequest(method, url, body)
+	if err != nil {
+		return res, nil, err
+	}
+	resp, err = c.Do(ctx, req, &res)
+	var accepted *gh.AcceptedError
+	if errors.As(err, &accepted) {
+		err = json.Unmarshal(accepted.Raw, &res)
+	}
+	return res, resp, err
 }
 
 // MergePR uses the async merge API (atomic for stacks). 409 means a merge
 // request is already in flight; 404 falls back to the classic endpoint.
+// GitHub checks repository rules only after accepting the request, so MergePR
+// follows it to return the reason when it fails.
 func (f *githubForge) MergePR(ctx context.Context, owner, name string, number int64) error {
 	c, err := f.app.ClientForRepo(owner, name)
 	if err != nil {
 		return err
 	}
-	body := map[string]string{"merge_action": "default"}
-	req, err := c.NewRequest("PUT", fmt.Sprintf("repos/%s/%s/pulls/%d/merge-async", owner, name, number), body)
-	if err != nil {
+	url := fmt.Sprintf("repos/%s/%s/pulls/%d/merge-async", owner, name, number)
+	result, resp, err := asyncMerge(ctx, c, http.MethodPut, url, map[string]string{"merge_action": "default"})
+	switch {
+	case err == nil:
+	case resp != nil && resp.StatusCode == http.StatusConflict:
+		return nil
+	case resp != nil && resp.StatusCode == http.StatusNotFound:
+		_, _, err := c.PullRequests.Merge(ctx, owner, name, int(number), "", nil)
 		return err
+	default:
+		return fmt.Errorf("async merge PR #%d: %w", number, err)
 	}
-	var result asyncMergeResult
-	resp, err := c.Do(ctx, req, &result)
-	if err != nil {
-		var accepted *gh.AcceptedError
-		switch {
-		case errors.As(err, &accepted):
-			if jerr := json.Unmarshal(accepted.Raw, &result); jerr != nil {
-				return fmt.Errorf("async merge PR #%d: decode 202 body: %w", number, jerr)
-			}
-		case resp != nil && resp.StatusCode == http.StatusConflict:
+
+	uuid := result.Details.UUID
+	for start := time.Now(); uuid != "" && result.Status == "pending" && time.Since(start) < asyncMergeWait; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		result, _, err = asyncMerge(ctx, c, http.MethodGet, url+"/"+uuid, nil)
+		if err != nil {
+			// The merge itself may still succeed; callers watch the PR.
+			slog.Warn("read async merge result", "pr", number, "error", err)
 			return nil
-		case resp != nil && resp.StatusCode == http.StatusNotFound:
-			_, _, merr := c.PullRequests.Merge(ctx, owner, name, int(number), "", nil)
-			return merr
-		default:
-			return fmt.Errorf("async merge PR #%d: %w", number, err)
 		}
 	}
 	if result.Status == "failed" {

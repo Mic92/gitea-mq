@@ -117,6 +117,10 @@ type Repo struct {
 	AsyncMerges []int64
 	// AsyncMergeStatus is the reported status (default "pending").
 	AsyncMergeStatus string
+	// AsyncMergeError makes an accepted merge fail in the background: only
+	// GET merge-async/{uuid} reports it, as pending first.
+	AsyncMergeError string
+	asyncMergeReads int
 	// AsyncMergeConflict makes merge-async return 409.
 	AsyncMergeConflict bool
 
@@ -298,6 +302,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+apiV3+"/repos/{o}/{r}/merges", s.hMerge)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/stacks", s.hListStacks)
 	mux.HandleFunc("PUT "+apiV3+"/repos/{o}/{r}/pulls/{n}/merge-async", s.hMergeAsync)
+	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/pulls/{n}/merge-async/uuid", s.hMergeAsyncResult)
 	mux.HandleFunc("DELETE "+apiV3+"/repos/{o}/{r}/issues/{n}/labels/{l}", s.hRemoveLabel)
 	mux.HandleFunc("POST "+apiV3+"/repos/{o}/{r}/issues/{n}/labels", s.hAddLabels)
 	mux.HandleFunc("GET "+apiV3+"/repos/{o}/{r}/issues/{n}/events", s.hIssueEvents)
@@ -856,7 +861,26 @@ func (s *Server) hMergeAsync(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = "pending"
 	}
-	writeJSON(w, 202, map[string]any{"status": status, "details": map[string]any{"message": "boom"}})
+	details := map[string]any{"message": "boom"}
+	if rp.AsyncMergeError != "" {
+		details["uuid"] = "uuid"
+	}
+	writeJSON(w, 202, map[string]any{"status": status, "details": details})
+}
+
+func (s *Server) hMergeAsyncResult(w http.ResponseWriter, r *http.Request) {
+	rp, ok := s.repoOr404(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rp.asyncMergeReads++
+	if rp.asyncMergeReads == 1 {
+		writeJSON(w, 202, map[string]any{"status": "pending"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"status": "failed", "details": map[string]any{"message": rp.AsyncMergeError}})
 }
 
 func (s *Server) hRemoveLabel(w http.ResponseWriter, r *http.Request) {
