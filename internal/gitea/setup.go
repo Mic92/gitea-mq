@@ -8,29 +8,38 @@ import (
 	"slices"
 )
 
-// EnsureBranchProtection adds `gitea-mq` to every branch-protection rule's
-// required status checks if missing. With no rules present it logs a warning
-// and returns nil — gitea-mq can still run, the user just won't get gating.
-func EnsureBranchProtection(ctx context.Context, client Client, owner, repo string) error {
+// EnsureBranchProtection makes `gitea-mq` a required status check in every
+// branch-protection rule. With no rules present it logs a warning (debug on a
+// rerun) and returns nil — gitea-mq can still run, the user just won't get
+// gating.
+func EnsureBranchProtection(ctx context.Context, client Client, owner, repo string, rerun bool) error {
 	bps, err := client.ListBranchProtections(ctx, owner, repo)
 	if err != nil {
 		return fmt.Errorf("list branch protections for %s/%s: %w", owner, repo, err)
 	}
 
 	if len(bps) == 0 {
-		slog.Warn("no branch protection rules found, gitea-mq requires branch protection with status checks",
+		level := slog.LevelWarn
+		if rerun {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "no branch protection rules found, gitea-mq requires branch protection with status checks",
 			"owner", owner, "repo", repo)
 		return nil
 	}
 
 	for _, bp := range bps {
-		if slices.Contains(bp.StatusCheckContexts, "gitea-mq") {
+		listed := slices.Contains(bp.StatusCheckContexts, "gitea-mq")
+		if listed && bp.EnableStatusCheck {
 			slog.Debug("gitea-mq already in required checks",
 				"owner", owner, "repo", repo, "rule", bp.RuleName)
 			continue
 		}
 
-		newContexts := append(slices.Clone(bp.StatusCheckContexts), "gitea-mq")
+		newContexts := slices.Clone(bp.StatusCheckContexts)
+		if !listed {
+			newContexts = append(newContexts, "gitea-mq")
+		}
 		enable := true
 		opts := EditBranchProtectionOpts{
 			EnableStatusCheck:   &enable,
@@ -48,7 +57,7 @@ func EnsureBranchProtection(ctx context.Context, client Client, owner, repo stri
 				bp.RuleName, owner, repo, err)
 		}
 
-		slog.Info("added gitea-mq to required status checks",
+		slog.Info("made gitea-mq a required status check",
 			"owner", owner, "repo", repo, "rule", bp.RuleName)
 	}
 

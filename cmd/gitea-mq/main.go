@@ -153,9 +153,7 @@ func run() error {
 	// Initial discovery blocks startup so the dashboard and webhook see the
 	// full repo set immediately. Explicit repos are added via the same path.
 	discovery.DiscoverOnce(ctx, discDeps)
-	if len(discSources) > 0 {
-		go discovery.Run(ctx, discDeps, cfg.DiscoveryInterval)
-	}
+	go discovery.Run(ctx, discDeps, cfg.DiscoveryInterval)
 
 	// HTTP server: webhook + dashboard on the same mux.
 	mux := http.NewServeMux()

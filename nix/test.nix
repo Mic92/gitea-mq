@@ -420,12 +420,15 @@ pkgs.testers.runNixOSTest {
 
     # --- Auto-merge scheduled on an idle repo ---
     # Gitea sends no webhook for this, so a regular poll has to find the PR.
-    # Delete our webhook, as a late event would start a poll too. Forgejo repos
-    # are never idle-gated, so this always passes there.
+    # Turn our webhook off, as a late event would start a poll too. If deleted, it
+    # would come back. Forgejo repos are never idle-gated, so this always passes there.
     repo_api = "http://localhost:3000/api/v1/repos/testuser/testrepo"
     auth = f"-H 'Authorization: token {token}' -H 'Content-Type: application/json'"
     for hook in json.loads(machine.succeed(f"curl -sf {repo_api}/hooks {auth}")):
-        machine.succeed(f"curl -sf -X DELETE {repo_api}/hooks/{hook['id']} {auth}")
+        machine.succeed(
+            f"curl -sf -X PATCH {repo_api}/hooks/{hook['id']} {auth} "
+            f"-d '{{\"active\": false, \"events\": [\"status\", \"pull_request\"]}}'"
+        )
 
     # The poll that drops the last queued PR leaves the repo idle.
     machine.succeed(f"curl -sf -X DELETE {repo_api}/pulls/{pr2_number}/merge {auth}")
@@ -590,5 +593,37 @@ pkgs.testers.runNixOSTest {
                 f"curl -sf http://localhost:8080/repo/testuser/{name} | grep -q 'PR #1'",
                 timeout=30,
             )
+
+    # --- Later rules and a deleted webhook are noticed while running ---
+    # Without a topic, so that only the static repo list is left. This replaces
+    # the drop-in above, so discovery is back to every 5s.
+    machine.succeed(
+        "printf '[Service]\\nEnvironment=GITEA_MQ_TOPIC=\\n' "
+        "| systemctl edit --runtime --stdin gitea-mq.service",
+        "systemctl restart gitea-mq.service",
+    )
+    # The dashboard only comes up once the setup at startup is over.
+    machine.wait_for_open_port(8080)
+    dash = machine.succeed("curl -sf http://localhost:8080/")
+    assert "testuser/testrepo" in dash and "discovered-repo" not in dash, f"want only testrepo: {dash}"
+    pid = machine.succeed("systemctl show -P MainPID gitea-mq.service")
+
+    repo = "repos/testuser/testrepo"
+    hook_id = json.loads(machine.succeed(api("GET", f"{repo}/hooks", {})))[0]["id"]
+    machine.succeed(
+        api("POST", f"{repo}/branch_protections", {"rule_name": "later"}),
+        api("POST", f"{repo}/branch_protections", {"rule_name": "off", "status_check_contexts": ["ci/old", "gitea-mq"]}),
+        api("DELETE", f"{repo}/hooks/{hook_id}", {}),
+    )
+    machine.wait_until_succeeds(
+        api("GET", f"{repo}/branch_protections/later", {}) + " | grep -q gitea-mq", timeout=30
+    )
+    machine.wait_until_succeeds(api("GET", f"{repo}/hooks", {}) + " | grep -q localhost:8080", timeout=30)
+    machine.wait_until_succeeds(
+        api("GET", f"{repo}/branch_protections/off", {})
+        + " | jq -e '.enable_status_check and .status_check_contexts == [\"ci/old\", \"gitea-mq\"]'",
+        timeout=30,
+    )
+    assert machine.succeed("systemctl show -P MainPID gitea-mq.service") == pid, "gitea-mq was restarted"
   '';
 }

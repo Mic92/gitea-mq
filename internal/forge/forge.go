@@ -249,6 +249,9 @@ type SetupConfig struct {
 	// WebhookSecret is the shared secret for Gitea webhook signatures.
 	// Ignored by GitHub adapters (App webhook is configured out-of-band).
 	WebhookSecret string
+	// Rerun marks a periodic setup, which logs missing rules at debug level, as
+	// it would otherwise warn on every run.
+	Rerun bool
 }
 
 // Capabilities lets callers branch on forge features instead of on Kind.

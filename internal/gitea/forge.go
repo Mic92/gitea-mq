@@ -404,7 +404,7 @@ func (f *giteaForge) Comment(ctx context.Context, owner, name string, number int
 }
 
 func (f *giteaForge) EnsureRepoSetup(ctx context.Context, owner, name string, cfg forge.SetupConfig) error {
-	if err := EnsureBranchProtection(ctx, f.client, owner, name); err != nil {
+	if err := EnsureBranchProtection(ctx, f.client, owner, name, cfg.Rerun); err != nil {
 		return err
 	}
 	if cfg.ExternalURL == "" {
