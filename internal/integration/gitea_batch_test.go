@@ -95,7 +95,7 @@ func TestGitea_BatchFlow_Green(t *testing.T) {
 	repo, _ := svc.GetOrCreateRepo(ctx, "gitea", "testuser", repoName)
 	eng := &batch.Engine{
 		Forge: f, Queue: svc, Owner: "testuser", Repo: repoName, RepoID: repo.ID,
-		BatchMax: 0, MergedPollInterval: 200 * time.Millisecond, MergedPollAttempts: 15,
+		BatchMax: 0, MergedPollInterval: 1, MergedPollAttempts: 1,
 	}
 	pollerDeps := &poller.Deps{
 		Forge: f, Queue: svc, RepoID: repo.ID, Owner: "testuser", Repo: repoName,

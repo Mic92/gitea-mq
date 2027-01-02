@@ -569,6 +569,8 @@ type asyncMergeResult struct {
 // took about 90s.
 const asyncMergeWait = 2 * time.Minute
 
+var asyncMergePoll = time.Second // shorter in tests
+
 // asyncMerge calls a merge-async endpoint. go-github reports 202 as an error.
 func asyncMerge(ctx context.Context, c *gh.Client, method, url string, body any) (res asyncMergeResult, resp *gh.Response, err error) {
 	req, err := c.NewRequest(method, url, body)
@@ -610,7 +612,7 @@ func (f *githubForge) MergePR(ctx context.Context, owner, name string, number in
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(asyncMergePoll):
 		}
 		result, _, err = asyncMerge(ctx, c, http.MethodGet, url+"/"+uuid, nil)
 		if err != nil {
