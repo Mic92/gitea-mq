@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -26,6 +27,8 @@ type PostgresServer struct {
 	cmd     *exec.Cmd
 	TempDir string
 	dbCount atomic.Int32
+
+	migrateTemplate sync.Once
 }
 
 // Cleanup terminates the postgres process and removes the temp directory.
@@ -130,24 +133,21 @@ func StartPostgresServer(ctx context.Context) (*PostgresServer, error) {
 	return server, nil
 }
 
-// createTestDB creates a fresh database on the server and returns its
-// connection string.
-func createTestDB(t *testing.T, server *PostgresServer) string {
+const migratedTemplate = "migrated"
+
+func (s *PostgresServer) connString(dbName string) string {
+	return fmt.Sprintf("postgres://?dbname=%s&user=postgres&host=%s", dbName, s.TempDir)
+}
+
+func createDB(t *testing.T, server *PostgresServer, name, template string) {
 	t.Helper()
 
-	if server == nil {
-		t.Fatal("postgres server not started")
-	}
-
-	dbName := fmt.Sprintf("testdb%d", server.dbCount.Add(1))
-	cmd := exec.CommandContext(t.Context(), "createdb", "-h", server.TempDir, "-U", "postgres", dbName)
+	cmd := exec.CommandContext(t.Context(), "createdb", "-h", server.TempDir, "-U", "postgres", "-T", template, name)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("createdb: %v", err)
 	}
-
-	return fmt.Sprintf("postgres://?dbname=%s&user=postgres&host=%s", dbName, server.TempDir)
 }
 
 // NewTestDB creates a fresh database on the given server and returns a
@@ -155,19 +155,17 @@ func createTestDB(t *testing.T, server *PostgresServer) string {
 func NewTestDB(t *testing.T, server *PostgresServer) *pgxpool.Pool {
 	t.Helper()
 
-	connStr := createTestDB(t, server)
+	// Copying a migrated database is faster than running all migrations again.
+	server.migrateTemplate.Do(func() {
+		createDB(t, server, migratedTemplate, "template1")
+		pool, err := pg.Connect(t.Context(), server.connString(migratedTemplate))
+		if err != nil {
+			t.Fatalf("migrate template: %v", err)
+		}
+		pool.Close()
+	})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	pool, err := pg.Connect(ctx, connStr)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-
-	t.Cleanup(pool.Close)
-
-	return pool
+	return connectTestDB(t, server, migratedTemplate)
 }
 
 // NewRawTestDB creates a fresh database and returns a pool with no migrations
@@ -175,8 +173,16 @@ func NewTestDB(t *testing.T, server *PostgresServer) *pgxpool.Pool {
 func NewRawTestDB(t *testing.T, server *PostgresServer) *pgxpool.Pool {
 	t.Helper()
 
-	connStr := createTestDB(t, server)
-	pool, err := pgxpool.New(t.Context(), connStr)
+	return connectTestDB(t, server, "template1")
+}
+
+// connectTestDB connects to a fresh copy of the template database.
+func connectTestDB(t *testing.T, server *PostgresServer, template string) *pgxpool.Pool {
+	t.Helper()
+
+	dbName := fmt.Sprintf("testdb%d", server.dbCount.Add(1))
+	createDB(t, server, dbName, template)
+	pool, err := pgxpool.New(t.Context(), server.connString(dbName))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
